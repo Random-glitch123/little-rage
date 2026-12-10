@@ -1,0 +1,19 @@
+# Render blueprint: one web service serves both the game client and the
+# WebSocket game server. The server hosts the built client from client/dist.
+#
+# Deploy: push this repo to GitHub, then in Render choose
+# "New > Blueprint" and point it at the repo.
+services:
+  - type: web
+    name: little-rage
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: MAX_ROOMS
+        value: "200"

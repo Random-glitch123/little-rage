@@ -1,0 +1,159 @@
+export type ZombieTier = 'normal' | 'fast' | 'baby' | 'mutated' | 'radioactive';
+
+export type PowerUpType =
+  | 'maxammo'
+  | 'instakill'
+  | 'doublepoints'
+  | 'nuke'
+  | 'firesale'
+  | 'bonuspoints';
+
+export type Phase = 'intermission' | 'active' | 'gameover';
+
+export type IntKind = 'perk' | 'ammo' | 'pap';
+
+export interface InputState {
+  moveX: number;
+  moveY: number;
+  angle: number;
+  fire: boolean;
+}
+
+export interface WeaponSnap {
+  id: string;
+  name: string;
+  mag: number;
+  reserve: number;
+  upgraded: boolean;
+}
+
+export interface UpgradeCard {
+  id: string;
+  name: string;
+  desc: string;
+  icon: string;
+}
+
+export interface PlayerSnap {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  downed: boolean;
+  dead: boolean;
+  points: number;
+  level: number;
+  xp: number;
+  xpNext: number;
+  perks: string[];
+  weapons: (WeaponSnap | null)[];
+  slot: number;
+  flash: number;
+  upgrades: Record<string, number>;
+  kills: number;
+  revives: number;
+  choosing: boolean;
+  pending: UpgradeCard[] | null;
+  pauseLeft: number;
+  reviveProgress: number;
+}
+
+export interface ZombieSnap {
+  id: number;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  tier: ZombieTier;
+  hit: number;
+}
+
+export interface BulletSnap {
+  id: number;
+  owner: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  t: number;
+}
+
+export interface PickupSnap {
+  id: number;
+  x: number;
+  y: number;
+  type: PowerUpType;
+  ttl: number;
+}
+
+export interface InteractableSnap {
+  id: string;
+  kind: IntKind;
+  x: number;
+  y: number;
+  label: string;
+  cost: number;
+}
+
+export type GameEvent =
+  | { k: 'shot'; x: number; y: number; p: string; w: string }
+  | { k: 'hit'; x: number; y: number }
+  | { k: 'kill'; x: number; y: number; tier: ZombieTier; p: string; pts: number }
+  | { k: 'buy'; x: number; y: number; label: string }
+  | { k: 'deny'; x: number; y: number }
+  | { k: 'levelup'; x: number; y: number; p: string }
+  | { k: 'down'; x: number; y: number; p: string }
+  | { k: 'revive'; x: number; y: number; p: string }
+  | { k: 'powerup'; x: number; y: number; type: PowerUpType }
+  | { k: 'wave'; n: number }
+  | { k: 'gameover' };
+
+export interface Snapshot {
+  tick: number;
+  mode: 'solo' | 'coop';
+  phase: Phase;
+  wave: number;
+  waveTarget: number;
+  waveKilled: number;
+  zombiesLeft: number;
+  interLeft: number;
+  paused: boolean;
+  players: PlayerSnap[];
+  zombies: ZombieSnap[];
+  bullets: BulletSnap[];
+  pickups: PickupSnap[];
+  interactables: InteractableSnap[];
+  effects: { instakill: number; doublepoints: number; firesale: number };
+  events: GameEvent[];
+  you: string | null;
+}
+
+export interface LobbyPlayer {
+  id: string;
+  name: string;
+  ready: boolean;
+  host: boolean;
+}
+
+export type ClientMsg =
+  | { t: 'create'; name: string }
+  | { t: 'join'; code: string; name: string }
+  | { t: 'leave' }
+  | { t: 'ready'; ready: boolean }
+  | { t: 'start' }
+  | { t: 'input'; d: InputState }
+  | { t: 'act'; a: 'reload' | 'interact' | 'switch'; v?: number }
+  | { t: 'pick'; id: string }
+  | { t: 'ping'; ts: number };
+
+export type ServerMsg =
+  | { t: 'joined'; code: string; playerId: string; host: boolean }
+  | { t: 'lobby'; code: string; host: string; started: boolean; players: LobbyPlayer[] }
+  | { t: 'error'; msg: string }
+  | { t: 'started'; you: string }
+  | { t: 'snap'; s: Snapshot }
+  | { t: 'pong'; ts: number }
+  | { t: 'closed'; reason: string };
