@@ -20,7 +20,8 @@
     "nettest": "npm run nettest -w server"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "concurrently": "^9.1.2",
+    "tsup": "^8.3.5"
   },
   "engines": {
     "node": ">=20.0.0"
