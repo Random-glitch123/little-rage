@@ -1,4 +1,4 @@
-import type { ClientMsg, InputState, ServerMsg, Snapshot } from '../../shared/src/index';
+import type { ClientMsg, InputState, ServerMsg, Snapshot, LeaderboardEntry } from '../../shared/src/index';
 
 export type NetEvents = {
   lobby: (msg: Extract<ServerMsg, { t: 'lobby' }>) => void;
@@ -6,6 +6,7 @@ export type NetEvents = {
   snapshot: (s: Snapshot) => void;
   error: (msg: string) => void;
   closed: (reason: string) => void;
+  leaderboard: (entries: LeaderboardEntry[]) => void;
 };
 
 export function defaultServerUrl(): string {
@@ -35,12 +36,14 @@ export class NetClient {
   events: Partial<NetEvents> = {};
   private pingTimer: number | null = null;
   private closedByUs = false;
+  private serverUrl = '';
 
   get connected(): boolean {
     return !!this.ws && this.ws.readyState === WebSocket.OPEN;
   }
 
   connect(url: string): Promise<void> {
+    this.serverUrl = url.replace(/^ws/, 'http').replace(/\/+$/, '');
     return new Promise((resolve, reject) => {
       let settled = false;
       let ws: WebSocket;
@@ -128,6 +131,9 @@ export class NetClient {
       case 'closed':
         this.events.closed?.(msg.reason);
         break;
+      case 'leaderboard':
+        this.events.leaderboard?.(msg.entries);
+        break;
     }
   }
 
@@ -167,6 +173,23 @@ export class NetClient {
 
   leave(): void {
     if (this.connected) this.send({ t: 'leave' });
+  }
+
+  getLeaderboard(limit = 50): void {
+    if (this.connected) {
+      this.send({ t: 'leaderboard_get', limit });
+    } else {
+      // HTTP fallback for when not connected
+      fetch(this.getHttpLeaderboardUrl(limit))
+        .then((r) => r.json())
+        .then((data) => this.events.leaderboard?.(data.entries ?? []))
+        .catch(() => this.events.leaderboard?.([]));
+    }
+  }
+
+  getHttpLeaderboardUrl(limit: number): string {
+    const base = this.serverUrl.replace(/^ws/, 'http').replace(/\/+$/, '');
+    return `${base}/leaderboard?limit=${limit}`;
   }
 
   close(): void {

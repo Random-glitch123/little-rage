@@ -144,6 +144,10 @@ export class App {
         this.ui.setMenuError('Disconnected: ' + reason);
       }
     };
+    net.events.leaderboard = (entries) => {
+      this.ui.renderServerLeaderboard(this.ui.lbMenu, entries);
+      this.ui.renderServerLeaderboard(this.ui.overLb, entries);
+    };
   }
 
   setReady(ready: boolean): void {

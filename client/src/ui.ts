@@ -104,7 +104,7 @@ export class UI {
   private nameInput!: HTMLInputElement;
   private codeInput!: HTMLInputElement;
   private menuError!: HTMLElement;
-  private lbMenu!: HTMLElement;
+  lbMenu!: HTMLElement;
 
   private lobbyCode!: HTMLElement;
   private lobbyPlayers!: HTMLElement;
@@ -139,7 +139,7 @@ export class UI {
   private mmCtx: CanvasRenderingContext2D | null = null;
 
   private overStats!: HTMLElement;
-  private overLb!: HTMLElement;
+  overLb!: HTMLElement;
   private overTitle!: HTMLElement;
   private overSub!: HTMLElement;
   private btnAgain!: HTMLButtonElement;
@@ -377,7 +377,7 @@ export class UI {
     this.hud.classList.add('hidden');
     this.gameRoot.classList.add('hidden');
     this.menuError.textContent = '';
-    this.renderLeaderboard(this.lbMenu);
+    this.app.net?.getLeaderboard(50);
     this.nameInput.focus();
   }
 
@@ -389,6 +389,7 @@ export class UI {
     this.lobbyError.textContent = '';
     this.localReady = false;
     this.btnReady.textContent = 'Ready';
+    this.app.net?.getLeaderboard(50);
   }
 
   showGame(): void {
@@ -587,6 +588,27 @@ export class UI {
 
   showGameOver(score: RunScore, snap: Snapshot, solo: boolean): void {
     saveScore(score);
+    // Submit to server leaderboard
+    if (this.app.net?.connected) {
+      this.app.net.send({
+        t: 'leaderboard_get',
+        limit: 50,
+      });
+      // Also POST the score
+      fetch(this.app.net.getHttpLeaderboardUrl(1), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(score),
+      }).catch(() => { /* ignore */ });
+    } else {
+      // HTTP fallback for when not connected via WS
+      fetch(`${this.app.serverUrl.replace(/^ws/, 'http').replace(/\/+$/, '')}/leaderboard`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(score),
+      }).catch(() => { /* ignore */ });
+    }
+
     this.hideScreens();
     this.screenOver.classList.remove('hidden');
     this.hud.classList.add('hidden');
@@ -601,13 +623,22 @@ export class UI {
       <div class="stat"><span>wave reached</span><b>${score.wave}</b></div>
       <div class="stat"><span>level</span><b>${score.level}</b></div>
     `;
-    this.renderLeaderboard(this.overLb);
+    // Request leaderboard from server
+    this.app.net?.getLeaderboard(50);
     this.btnAgain.textContent = solo ? 'Play again' : 'Main menu';
     this.btnAgain.onclick = () => (solo ? this.app.playAgain() : this.app.toMenu());
   }
 
   renderLeaderboard(container: HTMLElement): void {
-    const scores = loadScores().slice(0, 8);
+    UI.renderLeaderboardEntries(container, loadScores());
+  }
+
+  renderServerLeaderboard(container: HTMLElement, entries: { name: string; wave: number; points: number; kills: number; level: number; at: number }[]): void {
+    UI.renderLeaderboardEntries(container, entries);
+  }
+
+  private static renderLeaderboardEntries(container: HTMLElement, entries: { name: string; wave: number; points: number; kills: number; level: number; at: number }[]): void {
+    const scores = entries.slice(0, 8);
     if (!scores.length) {
       container.innerHTML = '<div class="lb-empty">No runs yet. Survive a wave to get on the board.</div>';
       return;

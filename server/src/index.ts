@@ -11,6 +11,28 @@ import {
 } from '../../shared/src/index';
 import { type Client, newPlayerId, Room, rooms, makeRoomCode, send } from './Room';
 
+interface LeaderboardEntry {
+  name: string;
+  wave: number;
+  points: number;
+  kills: number;
+  level: number;
+  at: number;
+}
+
+const leaderboard: LeaderboardEntry[] = [];
+const MAX_LEADERBOARD_ENTRIES = 100;
+
+function addToLeaderboard(entry: LeaderboardEntry): void {
+  leaderboard.push(entry);
+  leaderboard.sort((a, b) => b.points - a.points || b.wave - a.wave);
+  if (leaderboard.length > MAX_LEADERBOARD_ENTRIES) leaderboard.length = MAX_LEADERBOARD_ENTRIES;
+}
+
+export function getLeaderboard(limit = 50): LeaderboardEntry[] {
+  return leaderboard.slice(0, limit);
+}
+
 const PORT = Number(process.env.PORT) || 8080;
 const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 200;
 
@@ -104,6 +126,39 @@ const httpServer = createServer((req, res) => {
     );
     return;
   }
+  if (url === '/leaderboard' && req.method === 'GET') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ entries: getLeaderboard(50) }));
+    return;
+  }
+  if (url === '/leaderboard' && req.method === 'POST') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const entry = JSON.parse(body);
+        if (entry && typeof entry.name === 'string' && typeof entry.points === 'number') {
+          addToLeaderboard({
+            name: entry.name.slice(0, 16),
+            wave: Math.max(1, Math.floor(entry.wave)),
+            points: Math.max(0, Math.floor(entry.points)),
+            kills: Math.max(0, Math.floor(entry.kills)),
+            level: Math.max(1, Math.floor(entry.level)),
+            at: Date.now(),
+          });
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        } else {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid entry' }));
+        }
+      } catch {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Invalid JSON' }));
+      }
+    });
+    return;
+  }
   void serveStatic(req, res).then((served) => {
     if (served) return;
     if (url === '/') {
@@ -184,6 +239,12 @@ wss.on('connection', (ws) => {
       if (room.size >= MAX_PLAYERS) return sendErr(ws, 'That room is full (20 players).');
       room.add(client);
       console.log(`[room] ${client.name} joined ${code} (${room.size} players)`);
+      return;
+    }
+
+    if (msg.t === 'leaderboard_get') {
+      const limit = typeof msg.limit === 'number' ? Math.min(100, Math.max(1, msg.limit)) : 50;
+      send(ws, { t: 'leaderboard', entries: getLeaderboard(limit) });
       return;
     }
 

@@ -137,6 +137,15 @@ export interface LobbyPlayer {
   host: boolean;
 }
 
+export interface LeaderboardEntry {
+  name: string;
+  wave: number;
+  points: number;
+  kills: number;
+  level: number;
+  at: number;
+}
+
 export type ClientMsg =
   | { t: 'create'; name: string }
   | { t: 'join'; code: string; name: string }
@@ -146,7 +155,8 @@ export type ClientMsg =
   | { t: 'input'; d: InputState }
   | { t: 'act'; a: 'reload' | 'interact' | 'switch'; v?: number }
   | { t: 'pick'; id: string }
-  | { t: 'ping'; ts: number };
+  | { t: 'ping'; ts: number }
+  | { t: 'leaderboard_get'; limit?: number };
 
 export type ServerMsg =
   | { t: 'joined'; code: string; playerId: string; host: boolean }
@@ -155,4 +165,5 @@ export type ServerMsg =
   | { t: 'started'; you: string }
   | { t: 'snap'; s: Snapshot }
   | { t: 'pong'; ts: number }
-  | { t: 'closed'; reason: string };
+  | { t: 'closed'; reason: string }
+  | { t: 'leaderboard'; entries: LeaderboardEntry[] };

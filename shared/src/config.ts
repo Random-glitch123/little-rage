@@ -1,4 +1,4 @@
-export const TICK_RATE = 12;
+export const TICK_RATE = 30;
 export const TICK_DT = 1 / TICK_RATE;
 
 export const ARENA_W = 3200;

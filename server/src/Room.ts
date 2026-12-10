@@ -8,6 +8,7 @@ import {
   type LobbyPlayer,
   type ServerMsg,
 } from '../../shared/src/index';
+import { getLeaderboard } from './index';
 
 export interface Client {
   id: string;
@@ -183,6 +184,11 @@ export class Room {
       }
       case 'leave': {
         this.remove(client);
+        break;
+      }
+      case 'leaderboard_get': {
+        const limit = typeof msg.limit === 'number' ? Math.min(100, Math.max(1, msg.limit)) : 50;
+        send(client.ws, { t: 'leaderboard', entries: getLeaderboard(limit) });
         break;
       }
       default:
