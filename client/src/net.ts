@@ -171,6 +171,18 @@ export class NetClient {
     this.send({ t: 'pick', id });
   }
 
+  buyGun(gunId: string, slot: number, cost: number): void {
+    this.send({ t: 'buy_gun', gunId, slot, cost });
+  }
+
+  buyMed(medId: string, cost: number): void {
+    this.send({ t: 'buy_med', medId, cost });
+  }
+
+  buyUpgrade(upgradeId: string, cost: number): void {
+    this.send({ t: 'buy_upgrade', upgradeId, cost });
+  }
+
   leave(): void {
     if (this.connected) this.send({ t: 'leave' });
   }

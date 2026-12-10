@@ -10,7 +10,7 @@ export type PowerUpType =
 
 export type Phase = 'intermission' | 'active' | 'gameover';
 
-export type IntKind = 'perk' | 'pap';
+export type IntKind = 'shop' | 'pap';
 
 export interface InputState {
   moveX: number;
@@ -108,7 +108,8 @@ export type GameEvent =
   | { k: 'revive'; x: number; y: number; p: string }
   | { k: 'powerup'; x: number; y: number; type: PowerUpType }
   | { k: 'wave'; n: number }
-  | { k: 'gameover' };
+  | { k: 'gameover' }
+  | { k: 'shop_open'; x: number; y: number; playerId: string };
 
 export interface Snapshot {
   tick: number;
@@ -156,7 +157,10 @@ export type ClientMsg =
   | { t: 'act'; a: 'reload' | 'interact' | 'switch'; v?: number }
   | { t: 'pick'; id: string }
   | { t: 'ping'; ts: number }
-  | { t: 'leaderboard_get'; limit?: number };
+  | { t: 'leaderboard_get'; limit?: number }
+  | { t: 'buy_gun'; gunId: string; slot: number; cost: number }
+  | { t: 'buy_med'; medId: string; cost: number }
+  | { t: 'buy_upgrade'; upgradeId: string; cost: number };
 
 export type ServerMsg =
   | { t: 'joined'; code: string; playerId: string; host: boolean }
@@ -166,4 +170,5 @@ export type ServerMsg =
   | { t: 'snap'; s: Snapshot }
   | { t: 'pong'; ts: number }
   | { t: 'closed'; reason: string }
-  | { t: 'leaderboard'; entries: LeaderboardEntry[] };
+  | { t: 'leaderboard'; entries: LeaderboardEntry[] }
+  | { t: 'shop_open'; x: number; y: number; playerId: string };

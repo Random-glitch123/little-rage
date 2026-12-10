@@ -130,7 +130,7 @@ interface Pickup {
 
 export interface Interactable {
   id: string;
-  kind: 'perk' | 'pap';
+  kind: 'shop' | 'pap';
   x: number;
   y: number;
   perk?: string;
@@ -211,23 +211,12 @@ export class GameSim {
   }
 
   private buildInteractables(): void {
-    const ring = 430;
-    const perks = ['juggernog', 'speedcola', 'quickrevive', 'doubletap'];
-    perks.forEach((perk, i) => {
-      const a = -Math.PI / 2 + (i * Math.PI) / 2;
-      this.interactables.push({
-        id: 'perk_' + perk,
-        kind: 'perk',
-        perk,
-        x: ARENA_CX + Math.cos(a) * ring,
-        y: ARENA_CY + Math.sin(a) * ring,
-      });
-    });
+    // Central shop at arena center
     this.interactables.push({
-      id: 'pap',
-      kind: 'pap',
+      id: 'shop',
+      kind: 'shop',
       x: ARENA_CX,
-      y: ARENA_CY + ring * 1.65,
+      y: ARENA_CY,
     });
   }
 
@@ -294,12 +283,80 @@ export class GameSim {
     p.input.fire = Boolean(input.fire);
   }
 
-  action(id: string, a: 'reload' | 'interact' | 'switch', v?: number): void {
+  action(id: string, a: 'reload' | 'interact' | 'switch' | 'buy_gun' | 'buy_med' | 'buy_upgrade', v?: string | number, v2?: number): void {
     const p = this.players.get(id);
     if (!p || p.dead) return;
     if (a === 'interact') p.pressInteract = true;
     else if (a === 'reload') p.pressReload = true;
     else if (a === 'switch') p.switchTo = typeof v === 'number' ? v : null;
+    else if (a === 'buy_gun') this.buyGun(p, String(v), v2!);
+    else if (a === 'buy_med') this.buyMed(p, String(v));
+    else if (a === 'buy_upgrade') this.buyUpgrade(p, String(v));
+  }
+
+  public buyGun(p: SimPlayer, gunId: string, slot: number): void {
+    const def = WEAPONS[gunId];
+    if (!def) return;
+    const cost = this.getGunCost(gunId);
+    if (p.points < cost) return this.deny(p);
+    p.points -= cost;
+    if (!p.weapons[slot]) {
+      p.weapons[slot] = { def: gunId, mag: def.mag, upgraded: false };
+    } else {
+      p.weapons[slot] = { def: gunId, mag: def.mag, upgraded: false };
+    }
+    p.slot = slot;
+    this.events.push({ k: 'buy', x: p.x, y: p.y, label: def.name });
+  }
+
+  private getGunCost(gunId: string): number {
+    const costs: Record<string, number> = {
+      mp40: 1500, stg: 2000, trench: 1800, mg42: 3000, ptrs: 4000, raygun: 5000
+    };
+    return costs[gunId] || 1000;
+  }
+
+  public buyMed(p: SimPlayer, medId: string): void {
+    const costs: Record<string, number> = { medkit: 500, bandage: 200, stim: 1500 };
+    const cost = costs[medId];
+    if (!cost) return;
+    if (p.points < cost) return this.deny(p);
+    p.points -= cost;
+    
+    if (medId === 'medkit') {
+      p.hp = Math.min(this.maxHp(p), p.hp + 50);
+    } else if (medId === 'bandage') {
+      p.hp = Math.min(this.maxHp(p), p.hp + 25);
+    } else if (medId === 'stim') {
+      p.hp = Math.min(this.maxHp(p), p.hp + 100);
+      // Speed boost handled by upgrade system
+    }
+    this.events.push({ k: 'buy', x: p.x, y: p.y, label: medId });
+  }
+
+  public buyUpgrade(p: SimPlayer, upgradeId: string): void {
+    const costs: Record<string, number> = {
+      dmg: 1000, firerate: 1000, reload: 1000, penetration: 2000,
+      speed: 1000, health: 1500, flash: 1000, points: 1500,
+      aoe: 2500, deathaura: 3000
+    };
+    const cost = costs[upgradeId];
+    if (!cost) return;
+    if (p.points < cost) return this.deny(p);
+    
+    const cur = p.upgrades[upgradeId] || 0;
+    if (cur >= 20) return this.deny(p);
+    
+    p.points -= cost;
+    p.upgrades[upgradeId] = cur + 1;
+    
+    if (upgradeId === 'health') {
+      const prevMax = this.maxHp(p) - 25;
+      const nextMax = this.maxHp(p);
+      if (nextMax > prevMax) p.hp += nextMax - prevMax;
+    }
+    
+    this.events.push({ k: 'buy', x: p.x, y: p.y, label: upgradeId });
   }
 
   maxHp(p: SimPlayer): number {
@@ -763,16 +820,9 @@ export class GameSim {
   }
 
   private useInteractable(p: SimPlayer, it: Interactable): void {
-    if (it.kind === 'perk' && it.perk) {
-      const perk = PERK_MAP[it.perk];
-      if (!perk) return;
-      if (p.perks.includes(perk.id) || p.perks.length >= 4) return this.deny(p);
-      if (p.points < perk.cost) return this.deny(p);
-      p.points -= perk.cost;
-      p.perks.push(perk.id);
-      if (perk.id === 'juggernog') p.hp = this.maxHp(p);
-      if (perk.id === 'quickrevive') p.quickReviveUsed = false;
-      this.events.push({ k: 'buy', x: it.x, y: it.y, label: perk.name });
+    if (it.kind === 'shop') {
+      // Shop interaction - just signal to client to open shop UI
+      this.events.push({ k: 'shop_open', x: it.x, y: it.y, playerId: p.id });
       return;
     }
 
@@ -1130,9 +1180,8 @@ export class GameSim {
     }));
 
     const interactables: InteractableSnap[] = this.interactables.map((it) => {
-      if (it.kind === 'perk' && it.perk) {
-        const perk = PERK_MAP[it.perk];
-        return { id: it.id, kind: it.kind, x: it.x, y: it.y, label: perk.name, cost: perk.cost };
+      if (it.kind === 'shop') {
+        return { id: it.id, kind: it.kind, x: it.x, y: it.y, label: 'Shop', cost: 0 };
       }
       return { id: it.id, kind: it.kind, x: it.x, y: it.y, label: 'Pack-a-Punch', cost: PAP_COST };
     });

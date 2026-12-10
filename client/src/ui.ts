@@ -135,6 +135,11 @@ export class UI {
   private elUpgradeCards!: HTMLElement;
   private elUpgradeTimer!: HTMLElement;
   private elDamage!: HTMLElement;
+  private elShop!: HTMLElement;
+  private elShopPoints!: HTMLElement;
+  private elShopGuns!: HTMLElement;
+  private elShopMeds!: HTMLElement;
+  private elShopUpgrades!: HTMLElement;
   private minimap!: HTMLCanvasElement;
   private mmCtx: CanvasRenderingContext2D | null = null;
 
@@ -255,6 +260,27 @@ export class UI {
         <div class="upgrade-timer" id="upgrade-timer"></div>
       </div>
       <div id="hud-damage" style="position:absolute;inset:0;background:radial-gradient(circle at 50% 55%, rgba(220,30,20,0.25), rgba(160,10,10,0.6));opacity:0;transition:opacity .28s ease;pointer-events:none"></div>
+      <div class="shop hidden" id="shop">
+        <div class="shop-title">SHOP <span class="shop-points" id="shop-points">0 PTS</span></div>
+        <div class="shop-tabs">
+          <button class="shop-tab active" data-tab="guns">GUNS</button>
+          <button class="shop-tab" data-tab="meds">MEDS</button>
+          <button class="shop-tab" data-tab="upgrades">UPGRADES</button>
+        </div>
+        <div class="shop-content">
+          <div class="shop-panel active" id="shop-guns"></div>
+          <div class="shop-panel" id="shop-meds"></div>
+          <div class="shop-panel" id="shop-upgrades"></div>
+        </div>
+        <div class="shop-footer">
+          <div class="slot-selector">
+            <span>SLOT:</span>
+            <button class="slot-btn active" data-slot="0">1</button>
+            <button class="slot-btn" data-slot="1">2</button>
+          </div>
+          <button class="shop-close" id="shop-close">CLOSE (E)</button>
+        </div>
+      </div>
     `;
 
     const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -298,6 +324,11 @@ export class UI {
     this.elUpgradeCards = $('upgrade-cards');
     this.elUpgradeTimer = $('upgrade-timer');
     this.elDamage = $('hud-damage');
+    this.elShop = $('shop');
+    this.elShopPoints = $('shop-points');
+    this.elShopGuns = $('shop-guns');
+    this.elShopMeds = $('shop-meds');
+    this.elShopUpgrades = $('shop-upgrades');
 
     this.minimap = $<HTMLCanvasElement>('minimap');
     this.mmCtx = this.minimap.getContext('2d');
@@ -359,6 +390,17 @@ export class UI {
     this.nameInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') $<HTMLButtonElement>('btn-solo').click();
     });
+
+    // Shop events
+    this.elShop.querySelectorAll('.shop-tab').forEach((btn: Element) => {
+      const hbtn = btn as HTMLElement;
+      hbtn.addEventListener('click', () => this.switchShopTab(hbtn.dataset.tab!));
+    });
+    this.elShop.querySelectorAll('.slot-btn').forEach((btn: Element) => {
+      const hbtn = btn as HTMLElement;
+      hbtn.addEventListener('click', () => this.selectShopSlot(parseInt(hbtn.dataset.slot!)));
+    });
+    ($('shop-close') as HTMLElement).addEventListener('click', () => this.hideShop());
 
     this.renderLeaderboard(this.lbMenu);
   }
@@ -553,6 +595,146 @@ export class UI {
     this.elUpgrade.classList.add('hidden');
   }
 
+  private shopSlot = 0;
+
+  showShop(): void {
+    this.elShop.classList.remove('hidden');
+    this.elShopPoints.textContent = `${this.app.ui['elPoints']?.textContent || '0'} PTS`;
+    this.switchShopTab('guns');
+    this.selectShopSlot(this.shopSlot);
+  }
+
+  hideShop(): void {
+    this.elShop.classList.add('hidden');
+  }
+
+  private switchShopTab(tab: string): void {
+    this.elShop.querySelectorAll('.shop-tab').forEach((btn: Element) => {
+      const hbtn = btn as HTMLElement;
+      hbtn.classList.toggle('active', hbtn.dataset.tab === tab);
+    });
+    this.elShop.querySelectorAll('.shop-panel').forEach(panel => {
+      panel.classList.toggle('active', panel.id === `shop-${tab}`);
+    });
+    this.renderShopContent(tab);
+  }
+
+  private selectShopSlot(slot: number): void {
+    this.shopSlot = slot;
+    this.elShop.querySelectorAll('.slot-btn').forEach((btn: Element) => {
+      const hbtn = btn as HTMLElement;
+      hbtn.classList.toggle('active', parseInt(hbtn.dataset.slot!) === slot);
+    });
+    this.renderShopContent(this.getCurrentTab());
+  }
+
+  private getCurrentTab(): string {
+    const activeTab = this.elShop.querySelector('.shop-tab.active') as HTMLElement | null;
+    return activeTab?.dataset.tab || 'guns';
+  }
+
+  private renderShopContent(tab: string): void {
+    const self = this.app.net ? this.app.net : null;
+    const points = parseInt(this.elPoints.textContent || '0');
+    
+    if (tab === 'guns') {
+      this.renderGunShop(points);
+    } else if (tab === 'meds') {
+      this.renderMedShop(points);
+    } else if (tab === 'upgrades') {
+      this.renderUpgradeShop(points);
+    }
+  }
+
+  private renderGunShop(points: number): void {
+    const guns = [
+      { id: 'mp40', name: 'MP-40', cost: 1500, desc: 'SMG · 32 mag · 820 range' },
+      { id: 'stg', name: 'STG-44', cost: 2000, desc: 'Assault · 30 mag · 1000 range' },
+      { id: 'trench', name: 'Trench Gun', cost: 1800, desc: 'Shotgun · 6 mag · 8 pellets · 520 range' },
+      { id: 'mg42', name: 'MG-42', cost: 3000, desc: 'LMG · 75 mag · 1000 range' },
+      { id: 'ptrs', name: 'PTRS-41', cost: 4000, desc: 'Anti-Tank · 5 mag · 1600 range' },
+      { id: 'raygun', name: 'Ray Gun', cost: 5000, desc: 'Wonder · 20 mag · Splash 85' },
+    ];
+
+    this.elShopGuns.innerHTML = guns.map(gun => `
+      <div class="shop-item" data-gun="${gun.id}" data-cost="${gun.cost}">
+        <div class="shop-item-name">${gun.name} <span class="cost">${gun.cost} PTS</span></div>
+        <div class="shop-item-desc">${gun.desc}</div>
+        <button class="shop-buy-btn" data-gun="${gun.id}" ${points < gun.cost ? 'disabled' : ''}>BUY FOR SLOT ${this.shopSlot + 1}</button>
+      </div>
+    `).join('');
+
+    this.elShopGuns.querySelectorAll('.shop-buy-btn').forEach((btn: Element) => {
+      const hbtn = btn as HTMLElement;
+      hbtn.addEventListener('click', () => {
+        const gunId = hbtn.dataset.gun!;
+        const cost = parseInt(hbtn.dataset.cost!);
+        this.app.buyGun(gunId, this.shopSlot, cost);
+      });
+    });
+  }
+
+  private renderMedShop(points: number): void {
+    const meds = [
+      { id: 'medkit', name: 'Medkit', cost: 500, desc: 'Heal 50 HP' },
+      { id: 'bandage', name: 'Bandage', cost: 200, desc: 'Heal 25 HP' },
+      { id: 'stim', name: 'Adrenaline', cost: 1500, desc: 'Heal 100 HP + Speed boost' },
+    ];
+
+    this.elShopMeds.innerHTML = meds.map(med => `
+      <div class="shop-item" data-med="${med.id}" data-cost="${med.cost}">
+        <div class="shop-item-name">${med.name} <span class="cost">${med.cost} PTS</span></div>
+        <div class="shop-item-desc">${med.desc}</div>
+        <button class="shop-buy-btn" data-med="${med.id}" ${points < med.cost ? 'disabled' : ''}>BUY</button>
+      </div>
+    `).join('');
+
+    this.elShopMeds.querySelectorAll('.shop-buy-btn').forEach((btn: Element) => {
+      const hbtn = btn as HTMLElement;
+      hbtn.addEventListener('click', () => {
+        const medId = hbtn.dataset.med!;
+        const cost = parseInt(hbtn.dataset.cost!);
+        this.app.buyMed(medId, cost);
+      });
+    });
+  }
+
+  private renderUpgradeShop(points: number): void {
+    const upgrades = [
+      { id: 'dmg', name: 'Hollow Points', cost: 1000, desc: '+15% weapon damage', icon: '☠' },
+      { id: 'firerate', name: 'Trigger Finger', cost: 1000, desc: '+12% fire rate', icon: '⚡' },
+      { id: 'reload', name: 'Fast Hands', cost: 1000, desc: '+15% reload speed', icon: '↻' },
+      { id: 'penetration', name: 'Armor Piercing', cost: 2000, desc: 'Bullets penetrate through zombies', icon: '⟳' },
+      { id: 'speed', name: 'Light Feet', cost: 1000, desc: '+7% move speed', icon: '➤' },
+      { id: 'health', name: 'Iron Skin', cost: 1500, desc: '+25 max health', icon: '✚' },
+      { id: 'flash', name: 'Brighter Torch', cost: 1000, desc: '+12% flashlight radius', icon: '✦' },
+      { id: 'points', name: 'Scavenger', cost: 1500, desc: '+10% points earned', icon: '$' },
+      { id: 'aoe', name: 'Explosive Rounds', cost: 2500, desc: 'Bullets explode on hit', icon: '💥' },
+      { id: 'deathaura', name: 'Death Touch', cost: 3000, desc: 'Zombies that get close die', icon: '☠' },
+    ];
+
+    this.elShopUpgrades.innerHTML = upgrades.map(upg => {
+      const owned = this.app.sim?.players.get('me')?.upgrades?.[upg.id] || 0;
+      const maxed = owned >= 20;
+      return `
+        <div class="shop-item" data-upg="${upg.id}" data-cost="${upg.cost}">
+          <div class="shop-item-name">${upg.icon} ${upg.name} <span class="cost">${upg.cost} PTS</span> ${maxed ? '<span class="maxed">MAX</span>' : ''}</div>
+          <div class="shop-item-desc">${upg.desc} ${owned > 0 ? ` (Lvl ${owned}/20)` : ''}</div>
+          <button class="shop-buy-btn" data-upg="${upg.id}" ${points < upg.cost || maxed ? 'disabled' : ''}>${maxed ? 'MAXED' : 'BUY'}</button>
+        </div>
+      `;
+    }).join('');
+
+    this.elShopUpgrades.querySelectorAll('.shop-buy-btn').forEach((btn: Element) => {
+      const hbtn = btn as HTMLElement;
+      hbtn.addEventListener('click', () => {
+        const upgId = hbtn.dataset.upg!;
+        const cost = parseInt(hbtn.dataset.cost!);
+        this.app.buyUpgrade(upgId, cost);
+      });
+    });
+  }
+
   damageFlash(): void {
     this.elDamage.style.transition = 'none';
     this.elDamage.style.opacity = '1';
@@ -675,7 +857,7 @@ export class UI {
     // machines
     for (const it of state.snap.interactables) {
       ctx.fillStyle =
-        it.kind === 'perk'
+        it.kind === 'shop'
           ? 'rgba(255,179,71,0.8)'
           : it.kind === 'pap'
             ? 'rgba(160,120,255,0.9)'

@@ -191,6 +191,24 @@ export class Room {
         send(client.ws, { t: 'leaderboard', entries: getLeaderboard(limit) });
         break;
       }
+      case 'buy_gun': {
+        if (this.started && this.sim && typeof msg.gunId === 'string' && typeof msg.slot === 'number') {
+          this.sim.action(client.id, 'buy_gun', msg.gunId, msg.slot);
+        }
+        break;
+      }
+      case 'buy_med': {
+        if (this.started && this.sim && typeof msg.medId === 'string') {
+          this.sim.action(client.id, 'buy_med', msg.medId);
+        }
+        break;
+      }
+      case 'buy_upgrade': {
+        if (this.started && this.sim && typeof msg.upgradeId === 'string') {
+          this.sim.action(client.id, 'buy_upgrade', msg.upgradeId);
+        }
+        break;
+      }
       default:
         break;
     }

@@ -187,6 +187,30 @@ export class App {
     }
   }
 
+  buyGun(gunId: string, slot: number, cost: number): void {
+    if (this.lastMode === 'solo' && this.sim) {
+      this.sim.buyGun(this.sim.players.get('me')!, gunId, slot);
+    } else {
+      this.net?.buyGun(gunId, slot, cost);
+    }
+  }
+
+  buyMed(medId: string, cost: number): void {
+    if (this.lastMode === 'solo' && this.sim) {
+      this.sim.buyMed(this.sim.players.get('me')!, medId);
+    } else {
+      this.net?.buyMed(medId, cost);
+    }
+  }
+
+  buyUpgrade(upgradeId: string, cost: number): void {
+    if (this.lastMode === 'solo' && this.sim) {
+      this.sim.buyUpgrade(this.sim.players.get('me')!, upgradeId);
+    } else {
+      this.net?.buyUpgrade(upgradeId, cost);
+    }
+  }
+
   gameOver(score: RunScore, snap: Snapshot): void {
     if (this.overShown) return;
     this.overShown = true;

@@ -19,11 +19,9 @@ export const UPGRADES: UpgradeCard[] = [
 
   // --- weapon unlocks (replaces mystery box) ---
   { id: 'weapon_mp40', name: 'MP-40', desc: 'Unlock SMG: fast, 32-round mag', icon: '🔫' },
-  { id: 'weapon_stg', name: 'STG-44', desc: 'Unlock Assault Rifle: balanced', icon: '🔫' },
   { id: 'weapon_trench', name: 'Shotgun Gun', desc: 'Unlock Shotgun: 8 pellets, close range', icon: '🔫' },
   { id: 'weapon_mg42', name: 'MG-42', desc: 'Unlock LMG: 75-round mag, sustained fire', icon: '🔫' },
   { id: 'weapon_ptrs', name: 'PTRS-41', desc: 'Unlock Anti-Tank Rifle: massive damage', icon: '🔫' },
-  { id: 'weapon_raygun', name: 'Rail Gun', desc: 'Unlock Railgun Weapon: explosive splash', icon: '🔫' },
 
   // --- aoe / special ---
   { id: 'aoe', name: 'Explosive Rounds', desc: 'Bullets explode on hit', icon: '💥' },

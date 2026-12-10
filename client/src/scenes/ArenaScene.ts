@@ -350,6 +350,11 @@ export class ArenaScene extends Phaser.Scene {
       case 'gameover':
         sfx.gameover();
         break;
+      case 'shop_open':
+        if (e.playerId === this.selfId) {
+          this.app.ui.showShop();
+        }
+        break;
     }
   }
 
@@ -569,8 +574,8 @@ export class ArenaScene extends Phaser.Scene {
       let m = this.machines.get(it.id);
       if (!m) {
         const key =
-          it.kind === 'perk'
-            ? 'machine_perk_' + it.id.replace('perk_', '')
+          it.kind === 'shop'
+            ? 'machine_shop'
             : 'machine_' + it.kind;
         const img = this.add.image(it.x, it.y, key).setDepth(5).setScale(1.15);
         const label = this.add
