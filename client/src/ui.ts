@@ -126,7 +126,6 @@ export class UI {
   private elTotal!: HTMLElement;
   private elWeapon!: HTMLElement;
   private elMag!: HTMLElement;
-  private elReserve!: HTMLElement;
   private elSlots!: HTMLElement;
   private elPrompt!: HTMLElement;
   private elDowned!: HTMLElement;
@@ -242,7 +241,7 @@ export class UI {
       </div>
       <div class="rightpanel">
         <div class="weapon" id="hud-weapon">M1911</div>
-        <div class="ammo"><b id="hud-mag">8</b> / <span id="hud-reserve">80</span></div>
+        <div class="ammo"><b id="hud-mag">8</b></div>
         <div class="slots" id="hud-slots"></div>
       </div>
       <div class="prompt hidden" id="hud-prompt"></div>
@@ -290,7 +289,6 @@ export class UI {
     this.elTotal = $('hud-total');
     this.elWeapon = $('hud-weapon');
     this.elMag = $('hud-mag');
-    this.elReserve = $('hud-reserve');
     this.elSlots = $('hud-slots');
     this.elPrompt = $('hud-prompt');
     this.elDowned = $('hud-downed');
@@ -488,11 +486,9 @@ export class UI {
       this.elWeapon.textContent = weapon.name;
       this.elMag.textContent = String(weapon.mag);
       this.elMag.classList.toggle('low', weapon.mag <= 2);
-      this.elReserve.textContent = String(weapon.reserve);
     } else {
       this.elWeapon.textContent = '—';
       this.elMag.textContent = '0';
-      this.elReserve.textContent = '0';
     }
 
     this.elSlots.innerHTML = self.weapons

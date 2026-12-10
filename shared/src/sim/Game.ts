@@ -36,8 +36,6 @@ import type {
 } from '../types';
 import { UPGRADES } from '../upgrades';
 import {
-  AMMO_COST,
-  PAP_AMMO_MULT,
   PAP_COST,
   PAP_DAMAGE_MULT,
   START_WEAPON,
@@ -56,7 +54,6 @@ import {
 export interface WeaponInst {
   def: string;
   mag: number;
-  reserve: number;
   upgraded: boolean;
 }
 
@@ -133,7 +130,7 @@ interface Pickup {
 
 export interface Interactable {
   id: string;
-  kind: 'perk' | 'ammo' | 'pap';
+  kind: 'perk' | 'pap';
   x: number;
   y: number;
   perk?: string;
@@ -179,7 +176,7 @@ export function stepPlayer(
 
 function newWeapon(id: string): WeaponInst {
   const def = WEAPONS[id];
-  return { def: id, mag: def.mag, reserve: def.reserve, upgraded: false };
+  return { def: id, mag: def.mag, upgraded: false };
 }
 
 export class GameSim {
@@ -225,12 +222,6 @@ export class GameSim {
         x: ARENA_CX + Math.cos(a) * ring,
         y: ARENA_CY + Math.sin(a) * ring,
       });
-    });
-    this.interactables.push({
-      id: 'ammo',
-      kind: 'ammo',
-      x: ARENA_CX + Math.cos((5 * Math.PI) / 4) * ring * 1.45,
-      y: ARENA_CY + Math.sin((5 * Math.PI) / 4) * ring * 1.45,
     });
     this.interactables.push({
       id: 'pap',
@@ -467,7 +458,7 @@ export class GameSim {
     const w = p.weapons[p.slot];
     if (w && p.input.fire && p.reloadT <= 0 && p.fireCd <= 0) {
       if (w.mag > 0) this.shoot(p, w);
-      else if (w.reserve > 0) this.beginReload(p);
+      else this.beginReload(p);
     }
 
     this.consumePresses(p);
@@ -483,7 +474,7 @@ export class GameSim {
     const w = p.weapons[p.slot];
     if (!w || p.reloadT > 0) return;
     const def = WEAPONS[w.def];
-    if (w.mag >= def.mag || w.reserve <= 0) return;
+    if (w.mag >= def.mag) return;
     const reloadMult = (1 + 0.15 * (p.upgrades.reload || 0)) * (p.perks.includes('speedcola') ? SPEED_COLA_RELOAD_MULT : 1);
     p.reloadT = def.reload / reloadMult;
   }
@@ -493,15 +484,7 @@ export class GameSim {
     p.reloadT = 0;
     if (!w) return;
     const def = WEAPONS[w.def];
-    const need = def.mag - w.mag;
-    const take = Math.min(need, w.reserve);
-    w.mag += take;
-    w.reserve -= take;
-  }
-
-  private reserveMax(p: SimPlayer, w: WeaponInst): number {
-    const base = WEAPONS[w.def].reserve * (w.upgraded ? PAP_AMMO_MULT : 1);
-    return Math.round(base * (1 + 0.25 * (p.upgrades.ammo || 0)));
+    w.mag = def.mag;
   }
 
   // -------------------------------------------------------------- combat
@@ -538,6 +521,26 @@ export class GameSim {
         const radius = 90 + 20 * aoeLvl;
         const aoeDmg = dmg * (0.35 + 0.05 * aoeLvl);
         this.splash(ex, ey, radius, aoeDmg, p);
+      }
+      // Penetration upgrade: continue ray to hit more zombies
+      const penLvl = p.upgrades.penetration || 0;
+      if (penLvl > 0) {
+        let penRange = def.range - hit.t;
+        let penX = ex;
+        let penY = ey;
+        let penDmg = dmg * (0.5 + 0.1 * penLvl);
+        for (let i = 0; i < penLvl; i++) {
+          const nextHit = this.rayHit(penX, penY, dx, dy, penRange);
+          if (!nextHit) break;
+          const nz = this.zombies.get(nextHit.id);
+          if (!nz) break;
+          this.damageZombie(nz, penDmg, p);
+          this.events.push({ k: 'hit', x: penX + dx * nextHit.t, y: penY + dy * nextHit.t });
+          penX += dx * nextHit.t;
+          penY += dy * nextHit.t;
+          penRange -= nextHit.t;
+          penDmg *= 0.7;
+        }
       }
     }
   }
@@ -590,7 +593,7 @@ export class GameSim {
 
     this.givePoints(owner, pts);
     owner.kills++;
-    owner.xp += tier.points;
+    owner.xp += Math.round(tier.points * 1.5);
     this.levelCheck(owner);
 
     if (z.tier === 'mutated') {
@@ -686,15 +689,14 @@ export class GameSim {
     if (isWeaponUpgrade(upgradeId)) {
       const wid = weaponIdFromUpgrade(upgradeId);
       if (wid && WEAPONS[wid]) {
-        // give to slot 1 if empty, otherwise refill ammo + give points
+        // give to slot 1 if empty, otherwise refill mag + give points
         if (!p.weapons[1]) {
           p.weapons[1] = newWeapon(wid);
           p.slot = 1;
         } else {
           const w = p.weapons[1];
           const def = WEAPONS[w.def];
-          w.mag = def.mag * (w.upgraded ? PAP_AMMO_MULT : 1);
-          w.reserve = this.reserveMax(p, w);
+          w.mag = def.mag;
           this.givePoints(p, 500);
         }
         this.events.push({
@@ -774,27 +776,13 @@ export class GameSim {
       return;
     }
 
-    if (it.kind === 'ammo') {
-      if (p.points < AMMO_COST) return this.deny(p);
-      p.points -= AMMO_COST;
-      for (const w of p.weapons) {
-        if (!w) continue;
-        w.mag = WEAPONS[w.def].mag * (w.upgraded ? PAP_AMMO_MULT : 1);
-        w.mag = Math.round(w.mag);
-        w.reserve = this.reserveMax(p, w);
-      }
-      this.events.push({ k: 'buy', x: it.x, y: it.y, label: 'Ammo' });
-      return;
-    }
-
     if (it.kind === 'pap') {
       const w = p.weapons[p.slot];
       if (!w || w.upgraded) return this.deny(p);
       if (p.points < PAP_COST) return this.deny(p);
       p.points -= PAP_COST;
       w.upgraded = true;
-      w.mag = Math.round(WEAPONS[w.def].mag * PAP_AMMO_MULT);
-      w.reserve = this.reserveMax(p, w);
+      w.mag = WEAPONS[w.def].mag;
       this.events.push({ k: 'buy', x: it.x, y: it.y, label: 'Pack-a-Punch' });
       return;
     }
@@ -988,7 +976,8 @@ export class GameSim {
         for (const pl of this.players.values()) {
           for (const w of pl.weapons) {
             if (!w) continue;
-            w.reserve = this.reserveMax(pl, w);
+            const def = WEAPONS[w.def];
+            w.mag = def.mag;
           }
         }
         break;
@@ -1106,7 +1095,6 @@ export class GameSim {
                 id: wi.def,
                 name: weaponName(wi.def, wi.upgraded),
                 mag: wi.mag,
-                reserve: wi.reserve,
                 upgraded: wi.upgraded,
               }
             : null,
@@ -1146,9 +1134,7 @@ export class GameSim {
         const perk = PERK_MAP[it.perk];
         return { id: it.id, kind: it.kind, x: it.x, y: it.y, label: perk.name, cost: perk.cost };
       }
-      if (it.kind === 'pap')
-        return { id: it.id, kind: it.kind, x: it.x, y: it.y, label: 'Pack-a-Punch', cost: PAP_COST };
-      return { id: it.id, kind: it.kind, x: it.x, y: it.y, label: 'Ammo Crate', cost: AMMO_COST };
+      return { id: it.id, kind: it.kind, x: it.x, y: it.y, label: 'Pack-a-Punch', cost: PAP_COST };
     });
 
     return {

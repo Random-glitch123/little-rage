@@ -32,9 +32,10 @@ Share the 4-character room code so friends can join.
 | Mouse | Aim |
 | Left mouse | Fire (hold for automatic weapons) |
 | `R` | Reload |
-| `E` | Buy perk / use crate / Pack-a-Punch / revive a teammate |
+| `E` | Buy perk / Pack-a-Punch / revive a teammate |
 | `1` `2` | Swap weapon |
 | `1` `2` `3` | Pick a level-up card while paused |
+| Click | Select upgrade card while paused |
 
 ### Renderer
 
@@ -56,22 +57,21 @@ The game defaults to Phaser's **Canvas** renderer. It performs well here because
   | Mutated | 120 | tanky, slow, **always drops points** |
   | Radioactive | 140 | tough, glowing |
 
-- **Points** buy perks, ammo and Pack-a-Punch.
-  Start with 500. Kills award their point value.
+- **Points** buy perks and Pack-a-Punch.
+  Start with 500. Kills award their point value (increased by 50%).
 - **Perks** (max 4 at once, purchased individually, shared-benefit style):
   Juggernog (2500), Speed Cola (3000), Quick Revive (1500), Double Tap (2000).
-- **Ammo Crate** (600) refills magazines and reserves.
-- **Pack-a-Punch** (5000) upgrades the held weapon.
+- **Pack-a-Punch** (5000) upgrades the held weapon (damage only).
 - **Power-ups** drop from kills: Max Ammo, Insta-Kill, Double Points, Nuke,
   Fire Sale, Bonus Points.
-- **Level-ups:** kills grant XP. On level-up you get **3 random upgrade cards**.
+- **Level-ups:** kills grant XP (50% faster leveling). On level-up you get **3 random upgrade cards**.
   Upgrades include damage, fire rate, reload, move speed, health, flashlight,
-  points, ammo, **weapon unlocks** (MP-40, STG-44, Trench Gun, MG-42, PTRS-41,
-  Ray Gun), **Explosive Rounds** (AOE), and **Death Touch** (zombies that get
+  points, **weapon unlocks** (MP-40, STG-44, Trench Gun, MG-42, PTRS-41,
+  Ray Gun), **Armor Piercing** (bullets penetrate zombies), **Explosive Rounds** (AOE), and **Death Touch** (zombies that get
   close die). Each upgrade can be leveled up to **20**. A **TOTAL** stat shows
   your combined upgrade levels in the HUD. Zombies **fully pause** while any
   player has an unresolved choice. If you don't pick within **12 seconds**,
-  one is auto-selected. Starting at wave 12, zombies that touch the player
+  one is auto-selected (or click the card). Starting at wave 12, zombies that touch the player
   just die.
 - **Downed / revive:** going down puts you in a bleed-out state; teammates stand
   next to you and hold `E` to revive. Quick Revive gives a self-revive.
@@ -91,9 +91,9 @@ shared/   deterministic simulation + data, used by BOTH server and client
   src/types.ts      wire types (InputState, Snapshot, ClientMsg, ServerMsg, …)
   src/config.ts     arena size, tick rate, flashlight, XP, pause time
   src/zombies.ts    tier stats + wave weights
-  src/weapons.ts    weapon table + upgrade pool + costs
+  src/weapons.ts    weapon table + upgrade pool + costs (no reserve ammo)
   src/perks.ts      perk table
-  src/upgrades.ts   level-up card pool
+  src/upgrades.ts   level-up card pool (weapon unlocks, AOE, penetration)
 
 server/   authoritative room server
   src/index.ts      HTTP + WebSocket entry, static client hosting, flood limits
@@ -203,6 +203,6 @@ rooms and runs. There is no reconnect/resume yet.
 ## Known limitations
 
 - No PvP, no barriers/traversal building — the arena is open by design.
-- Leaderboard is per-browser (`localStorage`), not a global backend.
+- Leaderboard is per-browser (`localStorage`), not a global backend (server-dependent leaderboard coming soon).
 - No reconnect into an in-progress match.
-- Procedural visuals favor performance and clarity over detail.
+- Procedural visuals favor performance and clarity over detail (8x8 pixel art + shaders coming soon).

@@ -10,7 +10,7 @@ export type PowerUpType =
 
 export type Phase = 'intermission' | 'active' | 'gameover';
 
-export type IntKind = 'perk' | 'ammo' | 'pap';
+export type IntKind = 'perk' | 'pap';
 
 export interface InputState {
   moveX: number;
@@ -23,7 +23,6 @@ export interface WeaponSnap {
   id: string;
   name: string;
   mag: number;
-  reserve: number;
   upgraded: boolean;
 }
 

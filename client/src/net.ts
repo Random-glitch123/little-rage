@@ -11,11 +11,17 @@ export type NetEvents = {
 export function defaultServerUrl(): string {
   const env = (import.meta as { env?: Record<string, string> }).env ?? {};
   if (env.VITE_SERVER_URL) return env.VITE_SERVER_URL;
-  if (typeof location !== 'undefined' && location.protocol === 'https:') {
-    return 'wss://' + location.host;
-  }
-  if (typeof location !== 'undefined' && location.hostname) {
-    return 'ws://' + location.hostname + ':8080';
+  if (typeof location !== 'undefined') {
+    // If on Render or production, use the Render WebSocket URL
+    if (location.hostname.includes('render.com') || location.hostname.includes('onrender.com')) {
+      return 'wss://little-rage.onrender.com';
+    }
+    if (location.protocol === 'https:') {
+      return 'wss://' + location.host;
+    }
+    if (location.hostname) {
+      return 'ws://' + location.hostname + ':8080';
+    }
   }
   return 'ws://localhost:8080';
 }

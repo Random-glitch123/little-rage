@@ -24,8 +24,8 @@ export const DAMAGE_REGEN_RATE = 30;
 export const BASE_FLASH_RADIUS = 520;
 export const FLASH_PER_LEVEL = 0.12;
 
-export const XP_BASE = 400;
-export const XP_STEP = 300;
+export const XP_BASE = 200;
+export const XP_STEP = 150;
 export const PAUSE_CHOICE_TIME = 12;
 
 /** Zombie ids / bullet ids start at 1. */

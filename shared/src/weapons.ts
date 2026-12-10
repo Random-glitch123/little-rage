@@ -5,7 +5,6 @@ export interface WeaponDef {
   /** shots per second */
   rate: number;
   mag: number;
-  reserve: number;
   /** seconds */
   reload: number;
   /** radians of random cone */
@@ -26,7 +25,6 @@ export const WEAPONS: Record<string, WeaponDef> = {
     damage: 36,
     rate: 5,
     mag: 8,
-    reserve: 80,
     reload: 1.4,
     spread: 0.03,
     pellets: 1,
@@ -41,7 +39,6 @@ export const WEAPONS: Record<string, WeaponDef> = {
     damage: 23,
     rate: 11,
     mag: 32,
-    reserve: 192,
     reload: 1.8,
     spread: 0.075,
     pellets: 1,
@@ -56,7 +53,6 @@ export const WEAPONS: Record<string, WeaponDef> = {
     damage: 34,
     rate: 8.5,
     mag: 30,
-    reserve: 240,
     reload: 2.1,
     spread: 0.045,
     pellets: 1,
@@ -71,7 +67,6 @@ export const WEAPONS: Record<string, WeaponDef> = {
     damage: 17,
     rate: 1.7,
     mag: 6,
-    reserve: 60,
     reload: 2.4,
     spread: 0.17,
     pellets: 8,
@@ -86,7 +81,6 @@ export const WEAPONS: Record<string, WeaponDef> = {
     damage: 31,
     rate: 12,
     mag: 75,
-    reserve: 300,
     reload: 4,
     spread: 0.09,
     pellets: 1,
@@ -101,7 +95,6 @@ export const WEAPONS: Record<string, WeaponDef> = {
     damage: 280,
     rate: 0.8,
     mag: 5,
-    reserve: 40,
     reload: 3,
     spread: 0.008,
     pellets: 1,
@@ -116,7 +109,6 @@ export const WEAPONS: Record<string, WeaponDef> = {
     damage: 170,
     rate: 3,
     mag: 20,
-    reserve: 160,
     reload: 2.2,
     spread: 0.02,
     pellets: 1,
@@ -130,10 +122,8 @@ export const WEAPONS: Record<string, WeaponDef> = {
 
 export const START_WEAPON = 'm1911';
 
-export const AMMO_COST = 600;
 export const PAP_COST = 5000;
 export const PAP_DAMAGE_MULT = 1.6;
-export const PAP_AMMO_MULT = 1.5;
 
 export function weaponName(id: string, upgraded: boolean): string {
   const base = WEAPONS[id]?.name ?? id;
