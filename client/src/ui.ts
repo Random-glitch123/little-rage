@@ -2,10 +2,12 @@ import {
   ARENA_W,
   ARENA_H,
   PERK_MAP,
+  generateHardcoreWalls,
   type LobbyPlayer,
   type PlayerSnap,
   type Snapshot,
   type UpgradeCard,
+  type WallRect,
   upgradeTotalLevel,
   upgradeMaxTotal,
   UPGRADE_MAP,
@@ -116,6 +118,7 @@ export class UI {
   private elLeft!: HTMLElement;
   private elTimer!: HTMLElement;
   private elPaused!: HTMLElement;
+  private elMode!: HTMLElement;
   private elEffects!: HTMLElement;
   private elHpFill!: HTMLElement;
   private elHpText!: HTMLElement;
@@ -132,6 +135,7 @@ export class UI {
   private elNet!: HTMLElement;
   private elToast!: HTMLElement;
   private elUpgrade!: HTMLElement;
+  private elUpgradeTitle!: HTMLElement;
   private elUpgradeCards!: HTMLElement;
   private elUpgradeTimer!: HTMLElement;
   private elDamage!: HTMLElement;
@@ -152,6 +156,11 @@ export class UI {
   private lobbyState: { code: string; players: LobbyPlayer[]; host: string } | null = null;
   private localReady = false;
   private lastCardSignature = '';
+  private hardcore = false;
+  private myVote = '';
+  private lobbyHardcore = false;
+  private minimapMazeSeed = -1;
+  private minimapWalls: WallRect[] = [];
 
   constructor(app: App) {
     this.app = app;
@@ -172,6 +181,12 @@ export class UI {
           <label class="field"><span>Survivor name</span>
             <input type="text" id="in-name" maxlength="16" placeholder="Enter your name" />
           </label>
+          <div class="mode-picker">
+            <span class="mode-label">MODE</span>
+            <button type="button" class="mode-btn active" id="btn-mode-normal">NORMAL</button>
+            <button type="button" class="mode-btn danger" id="btn-mode-hardcore">HARDCORE</button>
+          </div>
+          <div class="mode-desc" id="mode-desc">Open arena · downed revives · shop always open</div>
           <div class="row">
             <button class="primary" id="btn-solo">Play solo</button>
           </div>
@@ -196,7 +211,7 @@ export class UI {
 
       <div class="screen hidden" id="screen-lobby">
         <div class="panel">
-          <div class="sub">coop lobby</div>
+          <div class="sub">coop lobby <b id="lobby-mode"></b></div>
           <div class="codebox"><span>CODE</span><b id="lobby-code">----</b></div>
           <div class="playerlist" id="lobby-players"></div>
           <div class="row">
@@ -235,6 +250,7 @@ export class UI {
         <div class="left">LEFT <b id="hud-left">0</b></div>
         <div class="timer hidden" id="hud-timer"></div>
         <div class="paused hidden" id="hud-paused">UPGRADE PAUSE</div>
+        <div class="mode-badge hidden" id="hud-mode">HARDCORE</div>
         <div id="hud-effects"></div>
       </div>
       <div class="leftpanel">
@@ -255,7 +271,7 @@ export class UI {
       <div class="netinfo" id="hud-net"></div>
       <div class="toastbox" id="toast"></div>
       <div class="upgrade hidden" id="upgrade">
-        <div class="upgrade-title">LEVEL UP — CHOOSE ONE</div>
+        <div class="upgrade-title" id="upgrade-title">LEVEL UP - CHOOSE ONE</div>
         <div class="cards" id="upgrade-cards"></div>
         <div class="upgrade-timer" id="upgrade-timer"></div>
       </div>
@@ -305,6 +321,7 @@ export class UI {
     this.elLeft = $('hud-left');
     this.elTimer = $('hud-timer');
     this.elPaused = $('hud-paused');
+    this.elMode = $('hud-mode');
     this.elEffects = $('hud-effects');
     this.elHpFill = $('hud-hpfill');
     this.elHpText = $('hud-hptext');
@@ -321,6 +338,7 @@ export class UI {
     this.elNet = $('hud-net');
     this.elToast = $('toast');
     this.elUpgrade = $('upgrade');
+    this.elUpgradeTitle = $('upgrade-title');
     this.elUpgradeCards = $('upgrade-cards');
     this.elUpgradeTimer = $('upgrade-timer');
     this.elDamage = $('hud-damage');
@@ -348,13 +366,29 @@ export class UI {
       return n;
     };
 
+    // -------- mode picker
+
+    const modeDesc = $('mode-desc');
+    const modeNormal = $<HTMLButtonElement>('btn-mode-normal');
+    const modeHardcore = $<HTMLButtonElement>('btn-mode-hardcore');
+    const setHardcore = (on: boolean): void => {
+      this.hardcore = on;
+      modeNormal.classList.toggle('active', !on);
+      modeHardcore.classList.toggle('active', on);
+      modeDesc.textContent = on
+        ? 'Maze arena · permadeath · friendly fire · shop closed during waves'
+        : 'Open arena · downed revives · shop always open';
+    };
+    modeNormal.addEventListener('click', () => setHardcore(false));
+    modeHardcore.addEventListener('click', () => setHardcore(true));
+
     $('btn-solo').addEventListener('click', () => {
       this.menuError.textContent = '';
-      this.app.startSolo(nameVal());
+      this.app.startSolo(nameVal(), this.hardcore);
     });
     $('btn-create').addEventListener('click', () => {
       this.menuError.textContent = '';
-      void this.app.createRoom(nameVal());
+      void this.app.createRoom(nameVal(), this.hardcore);
     });
     $('btn-join').addEventListener('click', () => {
       this.menuError.textContent = '';
@@ -417,7 +451,9 @@ export class UI {
     this.hideScreens();
     this.screenMenu.classList.remove('hidden');
     this.hud.classList.add('hidden');
-    this.gameRoot.classList.add('hidden');
+    // Never display:none the game root: Phaser boots with Scale.RESIZE and a
+    // hidden parent measures 0x0, which creates incomplete WebGL framebuffers.
+    this.gameRoot.classList.remove('hidden');
     this.menuError.textContent = '';
     this.app.net?.getLeaderboard(50);
     this.nameInput.focus();
@@ -427,7 +463,7 @@ export class UI {
     this.hideScreens();
     this.screenLobby.classList.remove('hidden');
     this.hud.classList.add('hidden');
-    this.gameRoot.classList.add('hidden');
+    this.gameRoot.classList.remove('hidden');
     this.lobbyError.textContent = '';
     this.localReady = false;
     this.btnReady.textContent = 'Ready';
@@ -436,7 +472,9 @@ export class UI {
 
   showGame(): void {
     this.hideScreens();
-    this.hud.classList.remove('hidden');
+    // The HUD stays hidden until the first real snapshot arrives. This avoids
+    // ever showing the static placeholder values as if they were game state.
+    this.hud.classList.add('hidden');
     this.gameRoot.classList.remove('hidden');
   }
 
@@ -450,9 +488,15 @@ export class UI {
 
   // ------------------------------------------------------------- lobby
 
-  updateLobby(msg: { code: string; host: string; players: LobbyPlayer[] }): void {
+  updateLobby(msg: { code: string; host: string; hardcore?: boolean; players: LobbyPlayer[] }): void {
     this.lobbyState = { code: msg.code, players: msg.players, host: msg.host };
+    this.lobbyHardcore = !!msg.hardcore;
     this.lobbyCode.textContent = msg.code;
+    const lobbyMode = document.getElementById('lobby-mode');
+    if (lobbyMode) {
+      lobbyMode.textContent = this.lobbyHardcore ? '· HARDCORE' : '';
+      lobbyMode.className = this.lobbyHardcore ? 'hardcore-tag' : '';
+    }
     const me = msg.players.find((p) => p.id === this.app.net?.playerId);
     if (me) {
       this.localReady = me.ready;
@@ -482,6 +526,9 @@ export class UI {
   updateHud(state: HudState): void {
     const { self, snap, prompt, ping, fps } = state;
 
+    // Only reveal the HUD once it is populated from live simulation state.
+    this.hud.classList.remove('hidden');
+
     this.elWave.textContent = String(snap.wave);
     this.elLeft.textContent = String(snap.zombiesLeft);
 
@@ -493,6 +540,7 @@ export class UI {
     }
 
     this.elPaused.classList.toggle('hidden', !snap.paused);
+    this.elMode.classList.toggle('hidden', !snap.hardcore);
 
     const fx: string[] = [];
     if (snap.effects.instakill > 0) fx.push(`<span style="color:#ff4b3e">☠ ${snap.effects.instakill}s</span>`);
@@ -502,8 +550,10 @@ export class UI {
 
     const hpPct = Math.max(0, Math.min(1, self.hp / Math.max(1, self.maxHp)));
     this.elHpFill.style.width = `${(hpPct * 100).toFixed(1)}%`;
-    this.elHpFill.style.background =
-      hpPct > 0.5 ? 'linear-gradient(90deg,#2fbf72,#6dffb0)' : hpPct > 0.25 ? 'linear-gradient(90deg,#b98a1a,#ffd24a)' : 'linear-gradient(90deg,#b3231a,#ff5a4a)';
+    this.elHpFill.style.setProperty(
+      '--hp-color',
+      hpPct > 0.5 ? '#5cf08a' : hpPct > 0.25 ? '#ffd24a' : '#ff5a4a',
+    );
     this.elHpText.textContent = `${Math.max(0, Math.ceil(self.hp))} / ${self.maxHp}`;
 
     const xpPct = Math.max(0, Math.min(1, self.xp / Math.max(1, self.xpNext)));
@@ -562,16 +612,34 @@ export class UI {
 
     this.elNet.textContent = `${ping}ms · ${fps} fps · ${snap.zombies.length} visible`;
 
-    if (self.pending) this.showUpgrade(self.pending, self.pauseLeft);
-    else this.hideUpgrade();
+    if (self.pending) {
+      this.showUpgrade(
+        self.pending,
+        self.pauseLeft,
+        snap.voteCounts ?? {},
+        snap.voteTotal ?? 0,
+        snap.voteVoters ?? 0,
+        self.voted ?? '',
+      );
+    } else {
+      this.hideUpgrade();
+    }
 
     this.drawMinimap(state);
   }
 
-  showUpgrade(cards: UpgradeCard[], left: number): void {
+  showUpgrade(
+    cards: UpgradeCard[],
+    left: number,
+    votes: Record<string, number> = {},
+    total = 0,
+    voters = 0,
+    serverVote = '',
+  ): void {
     const sig = cards.map((c) => c.id).join(',');
     if (sig !== this.lastCardSignature) {
       this.lastCardSignature = sig;
+      this.myVote = '';
       this.elUpgradeCards.innerHTML = cards
         .map(
           (c, i) => `
@@ -579,20 +647,48 @@ export class UI {
           <div class="icon">${c.icon}</div>
           <div class="name">${esc(c.name)}</div>
           <div class="desc">${esc(c.desc)}</div>
+          <div class="votes" data-votes="${c.id}"></div>
           <kbd>${i + 1}</kbd>
         </div>`,
         )
         .join('');
       for (const el of Array.from(this.elUpgradeCards.querySelectorAll<HTMLElement>('.card'))) {
-        el.addEventListener('click', () => this.app.chooseUpgrade(el.dataset.id || ''));
+        el.addEventListener('click', () => {
+          const id = el.dataset.id || '';
+          this.myVote = id;
+          this.app.chooseUpgrade(id);
+        });
       }
     }
+
+    if (serverVote) this.myVote = serverVote;
+
+    const voting = total > 0;
+    this.elUpgradeTitle.textContent = voting ? 'TEAM UPGRADE VOTE' : 'LEVEL UP — CHOOSE ONE';
+    for (const el of Array.from(this.elUpgradeCards.querySelectorAll<HTMLElement>('.card'))) {
+      const id = el.dataset.id || '';
+      el.classList.toggle('vote-mode', voting);
+      el.classList.toggle('voted', voting && id === this.myVote);
+      const badge = el.querySelector<HTMLElement>('.votes');
+      if (badge) {
+        const count = votes[id] || 0;
+        badge.textContent = voting
+          ? `${count} VOTE${count === 1 ? '' : 'S'}${id === this.myVote ? ' · YOURS' : ''}`
+          : '';
+        badge.classList.toggle('hidden', !voting);
+      }
+    }
+
     this.elUpgrade.classList.remove('hidden');
-    this.elUpgradeTimer.textContent = `zombies frozen · auto-pick in ${Math.max(0, Math.ceil(left))}s`;
+    this.elUpgradeTimer.textContent = voting
+      ? `${voters}/${total} voted · upgrade resolved in ${Math.max(0, Math.ceil(left))}s`
+      : `auto-pick in ${Math.max(0, Math.ceil(left))}s`;
   }
 
   hideUpgrade(): void {
     this.elUpgrade.classList.add('hidden');
+    this.lastCardSignature = '';
+    this.myVote = '';
   }
 
   private shopSlot = 0;
@@ -794,7 +890,6 @@ export class UI {
     this.hideScreens();
     this.screenOver.classList.remove('hidden');
     this.hud.classList.add('hidden');
-    this.gameRoot.classList.add('hidden');
     this.hideUpgrade();
 
     this.overTitle.textContent = solo ? 'YOU DIED' : 'TEAM ELIMINATED';
@@ -853,6 +948,23 @@ export class UI {
     ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = 'rgba(120,255,180,0.18)';
     ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+
+    // hardcore maze walls
+    if (state.snap.hardcore) {
+      if (this.minimapMazeSeed !== state.snap.mazeSeed) {
+        this.minimapMazeSeed = state.snap.mazeSeed;
+        this.minimapWalls = generateHardcoreWalls(state.snap.mazeSeed);
+      }
+      ctx.fillStyle = 'rgba(80, 118, 96, 0.85)';
+      for (const wall of this.minimapWalls) {
+        ctx.fillRect(
+          wall.x * sx,
+          wall.y * sy,
+          Math.max(1, wall.w * sx),
+          Math.max(1, wall.h * sy),
+        );
+      }
+    }
 
     // machines
     for (const it of state.snap.interactables) {

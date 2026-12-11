@@ -5,6 +5,9 @@ import {
   ARENA_H,
   ARENA_W,
   BASE_FLASH_RADIUS,
+  PLAYER_RADIUS,
+  collideCircleWithWalls,
+  generateHardcoreWalls,
   stepPlayer,
   type GameEvent,
   type InputState,
@@ -12,6 +15,7 @@ import {
   type PlayerSnap,
   type PowerUpType,
   type Snapshot,
+  type WallRect,
   type ZombieSnap,
   upgradeTotalLevel,
   upgradeMaxTotal,
@@ -22,6 +26,9 @@ import { sfx } from '../audio';
 import type { NetClient } from '../net';
 import type { GameSim } from '../../../shared/src/index';
 import { SnapshotBuffer, type Sampled } from '../view';
+import { LightShader } from '../rendering/LightShader';
+import { ParticleSystem } from '../rendering/ParticleSystem';
+import { SPRITE_SCALE } from '../rendering/PixelArtAssets';
 
 export interface ArenaData {
   mode: 'solo' | 'coop';
@@ -37,12 +44,42 @@ interface LocalTracer {
   x2: number;
   y2: number;
   life: number;
+  w: string;
+}
+
+interface TracerStyle {
+  color: number;
+  width: number;
+  length: number;
+}
+
+const WEAPON_TRACER_STYLES: Record<string, TracerStyle> = {
+  m1911: { color: 0xffe9a8, width: 2, length: 900 },
+  mp40: { color: 0xffd27a, width: 2, length: 820 },
+  stg: { color: 0xffc46b, width: 2, length: 1000 },
+  trench: { color: 0xff8c3a, width: 3, length: 520 },
+  mg42: { color: 0xffcf5a, width: 2, length: 1000 },
+  ptrs: { color: 0xff4a3a, width: 4, length: 1600 },
+  raygun: { color: 0x6dffc0, width: 3, length: 1200 },
+};
+
+function tracerStyle(weapon: string | undefined): TracerStyle {
+  return (weapon && WEAPON_TRACER_STYLES[weapon]) || { color: 0xfff3c4, width: 2, length: 900 };
 }
 
 interface MachineView {
   img: Phaser.GameObjects.Image;
   label: Phaser.GameObjects.Text;
   last: string;
+}
+
+interface PlayerSpriteData {
+  sprite: Phaser.GameObjects.Sprite;
+  label: Phaser.GameObjects.Text;
+  currentAnim: string;
+  isMoving: boolean;
+  isShooting: boolean;
+  shootTimer: number;
 }
 
 const POWERUP_NAMES: Record<PowerUpType, string> = {
@@ -54,12 +91,25 @@ const POWERUP_NAMES: Record<PowerUpType, string> = {
   bonuspoints: 'BONUS POINTS',
 };
 
-function playerKey(id: string, self: boolean): string {
-  if (self) return 'player_self';
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 997;
-  return 'player_' + (h % 6);
-}
+const WEAPON_MUZZLE_KEYS: Record<string, string> = {
+  m1911: 'muzzle_flash',
+  stg: 'muzzle_flash',
+  mp40: 'muzzle_flash',
+  mg42: 'muzzle_flash',
+  trench: 'muzzle_flash_shotgun',
+  raygun: 'muzzle_flash_raygun',
+  ptrs: 'muzzle_flash_ptrs',
+};
+
+const WEAPON_PROJECTILE_KEYS: Record<string, string> = {
+  m1911: 'bullet_spark',
+  stg: 'bullet_spark',
+  mp40: 'bullet_spark',
+  mg42: 'bullet_spark',
+  trench: 'bullet_spark',
+  raygun: 'proj_raygun',
+  ptrs: 'proj_ptrs',
+};
 
 export class ArenaScene extends Phaser.Scene {
   private app!: App;
@@ -86,16 +136,24 @@ export class ArenaScene extends Phaser.Scene {
 
   private keys!: Record<string, Phaser.Input.Keyboard.Key>;
 
-  private playerSprites = new Map<string, { img: Phaser.GameObjects.Image; label: Phaser.GameObjects.Text }>();
-  private zombieSprites = new Map<number, Phaser.GameObjects.Image>();
-  private pickupSprites = new Map<number, Phaser.GameObjects.Container>();
+  private playerSprites = new Map<string, PlayerSpriteData>();
+  private zombieSprites = new Map<number, Phaser.GameObjects.Sprite>();
+  private pickupSprites = new Map<number, Phaser.GameObjects.Sprite>();
   private machines = new Map<string, MachineView>();
   private tracers: LocalTracer[] = [];
+  private lastPendingSig = '';
   private tracerG!: Phaser.GameObjects.Graphics;
-  private flashImg!: Phaser.GameObjects.Image;
-  private darkG!: Phaser.GameObjects.Graphics;
-  private vignette!: Phaser.GameObjects.Image;
+
+  private lightShader!: LightShader;
+  private particleSystem!: ParticleSystem;
+  private flashlightEnabled = true;
+  private flashlightAngle = 0;
+
   private wallG!: Phaser.GameObjects.Graphics;
+  private mazeG!: Phaser.GameObjects.Graphics;
+  private mazeWalls: WallRect[] = [];
+  private renderedMazeSeed = -1;
+  private floorTileSprite!: Phaser.GameObjects.TileSprite;
 
   constructor() {
     super('ArenaScene');
@@ -117,15 +175,16 @@ export class ArenaScene extends Phaser.Scene {
     this.prevHp = 0;
     this.soloAcc = 0;
     this.sendAcc = 0;
+    this.lastPendingSig = '';
 
     this.playerSprites.forEach((s) => {
-      s.img.destroy();
+      s.sprite.destroy();
       s.label.destroy();
     });
     this.playerSprites.clear();
     this.zombieSprites.forEach((s) => s.destroy());
     this.zombieSprites.clear();
-    this.pickupSprites.forEach((c) => c.destroy());
+    this.pickupSprites.forEach((s) => s.destroy());
     this.pickupSprites.clear();
     this.machines.forEach((m) => {
       m.img.destroy();
@@ -140,63 +199,69 @@ export class ArenaScene extends Phaser.Scene {
     this.game.canvas.style.cursor = 'crosshair';
     this.events.once('shutdown', () => {
       this.game.canvas.style.cursor = 'default';
+      this.lightShader.destroy();
       if (this.app.scene === this) this.app.scene = null;
     });
 
-    this.buildWorld();
-
-    this.tracerG = this.add.graphics().setDepth(30);
-    this.darkG = this.add.graphics().setScrollFactor(0).setDepth(999);
-    this.flashImg = this.add
-      .image(0, 0, 'flash')
-      .setOrigin(0.5)
-      .setScrollFactor(0)
-      .setDepth(1000);
-    this.vignette = this.add
-      .image(0, 0, 'vignette')
-      .setOrigin(0.5)
-      .setScrollFactor(0)
-      .setDepth(998)
-      .setAlpha(0.9);
+    this.lightShader = new LightShader(this, {
+      enableFlashlight: true,
+      flashlightRadius: BASE_FLASH_RADIUS,
+      flashlightSpread: Math.PI / 3,
+    });
+    this.particleSystem = new ParticleSystem(this);
 
     const cam = this.cameras.main;
     cam.setBounds(0, 0, ARENA_W, ARENA_H);
     cam.setBackgroundColor('#070a09');
+    cam.setZoom(1.15);
     cam.centerOn(this.camPos.x, this.camPos.y);
 
     const keyboard = this.input.keyboard;
     if (keyboard) {
-      this.keys = keyboard.addKeys('W,A,S,D,R,E,ONE,TWO,THREE') as Record<
+      this.keys = keyboard.addKeys('W,A,S,D,R,E,ONE,TWO,THREE,F,SHIFT') as Record<
         string,
         Phaser.Input.Keyboard.Key
       >;
-      keyboard.addCapture(['W', 'A', 'S', 'D', 'R', 'E', 'ONE', 'TWO', 'THREE']);
+      keyboard.addCapture(['W', 'A', 'S', 'D', 'R', 'E', 'ONE', 'TWO', 'THREE', 'F', 'SHIFT']);
     } else {
       this.keys = {};
     }
     this.input.mouse?.disableContextMenu();
 
     this.app.ui.hideUpgrade();
+
+    // Tracer graphics
+    this.tracerG = this.add.graphics().setDepth(30);
+
+    // Build world with pixel art
+    this.buildWorld();
   }
 
   private buildWorld(): void {
-    this.add
-      .tileSprite(ARENA_CX, ARENA_CY, ARENA_W, ARENA_H, 'floor')
-      .setDepth(-100);
+    // Floor using the first 8x8 floor frame. Keep the TileSprite's internal
+    // size at world/SPRITE_SCALE and scale it up, so each tile is 8*4 = 32px.
+    this.floorTileSprite = this.add
+      .tileSprite(ARENA_CX, ARENA_CY, ARENA_W / SPRITE_SCALE, ARENA_H / SPRITE_SCALE, 'floor_tile', 0)
+      .setDepth(-100)
+      .setScale(SPRITE_SCALE);
 
+    // Wall graphics (procedural but pixel-art style)
     this.wallG = this.add.graphics().setDepth(-90);
-    this.wallG.lineStyle(10, 0x0c1210, 1);
+    this.mazeG = this.add.graphics().setDepth(-95);
+    this.mazeWalls = [];
+    this.renderedMazeSeed = -1;
+    this.wallG.lineStyle(10 * SPRITE_SCALE, 0x0c1210, 1);
     this.wallG.strokeRect(6, 6, ARENA_W - 12, ARENA_H - 12);
-    this.wallG.lineStyle(2, 0x2a3b33, 0.9);
+    this.wallG.lineStyle(2 * SPRITE_SCALE, 0x2a3b33, 0.9);
     this.wallG.strokeRect(14, 14, ARENA_W - 28, ARENA_H - 28);
 
-    // subtle decorative rings around the machine plaza
-    this.wallG.lineStyle(2, 0x1e2c26, 0.7);
+    // Decorative rings
+    this.wallG.lineStyle(2 * SPRITE_SCALE, 0x1e2c26, 0.7);
     this.wallG.strokeCircle(ARENA_CX, ARENA_CY, 430);
-    this.wallG.lineStyle(1, 0x18241f, 0.5);
+    this.wallG.lineStyle(1 * SPRITE_SCALE, 0x18241f, 0.5);
     this.wallG.strokeCircle(ARENA_CX, ARENA_CY, 640);
 
-    // rubble speckles
+    // Rubble speckles
     for (let i = 0; i < 120; i++) {
       const x = 40 + Math.random() * (ARENA_W - 80);
       const y = 40 + Math.random() * (ARENA_H - 80);
@@ -205,9 +270,9 @@ export class ArenaScene extends Phaser.Scene {
       this.wallG.fillCircle(x, y, r);
     }
 
-    // corner accents
+    // Corner accents
     const c = 70;
-    this.wallG.lineStyle(4, 0xe8392b, 0.32);
+    this.wallG.lineStyle(4 * SPRITE_SCALE, 0xe8392b, 0.32);
     const corners: [number, number, number, number][] = [
       [20, 20, 1, 1],
       [ARENA_W - 20, 20, -1, 1],
@@ -230,10 +295,64 @@ export class ArenaScene extends Phaser.Scene {
     this.handleSnapshot(snap);
   }
 
+  private updateMaze(snap: Snapshot): void {
+    if (!this.mazeG) return;
+    if (!snap.hardcore) {
+      if (this.renderedMazeSeed !== -1) {
+        this.mazeG.clear();
+        this.mazeWalls = [];
+        this.renderedMazeSeed = -1;
+      }
+      return;
+    }
+    if (snap.mazeSeed === this.renderedMazeSeed) return;
+
+    this.renderedMazeSeed = snap.mazeSeed;
+    this.mazeWalls = generateHardcoreWalls(snap.mazeSeed);
+    const g = this.mazeG;
+    g.clear();
+
+    for (const wall of this.mazeWalls) {
+      // dark outer edge / base
+      g.fillStyle(0x050806, 1);
+      g.fillRect(wall.x - 2, wall.y - 2, wall.w + 4, wall.h + 4);
+      g.fillStyle(0x0c1210, 1);
+      g.fillRect(wall.x, wall.y, wall.w, wall.h);
+      g.fillStyle(0x1b2621, 1);
+      g.fillRect(wall.x + 4, wall.y + 4, wall.w - 8, wall.h - 8);
+      g.fillStyle(0x33463c, 1);
+
+      if (wall.w >= wall.h) {
+        g.fillRect(wall.x + 4, wall.y + 4, wall.w - 8, 3);
+        g.fillStyle(0x070d0a, 1);
+        g.fillRect(wall.x + 4, wall.y + wall.h - 6, wall.w - 8, 2);
+        g.fillStyle(0x2a3b33, 1);
+        for (let x = wall.x + 16; x < wall.x + wall.w - 10; x += 40) {
+          g.fillRect(x, wall.y + 11, 4, 3);
+        }
+      } else {
+        g.fillRect(wall.x + 4, wall.y + 4, 3, wall.h - 8);
+        g.fillStyle(0x070d0a, 1);
+        g.fillRect(wall.x + wall.w - 6, wall.y + 4, 2, wall.h - 8);
+        g.fillStyle(0x2a3b33, 1);
+        for (let y = wall.y + 16; y < wall.y + wall.h - 10; y += 40) {
+          g.fillRect(wall.x + 11, y, 3, 4);
+        }
+      }
+    }
+  }
+
   private handleSnapshot(snap: Snapshot): void {
+    this.updateMaze(snap);
     this.lastSnap = snap;
     const self = snap.players.find((p) => p.id === this.selfId) ?? null;
     this.lastSelf = self;
+
+    const pendingSig = self?.pending?.map((c) => c.id).join(',') ?? '';
+    if (pendingSig && pendingSig !== this.lastPendingSig && snap.mode === 'coop') {
+      sfx.vote();
+    }
+    this.lastPendingSig = pendingSig;
 
     if (self) {
       if (this.mode === 'coop' && !self.dead && !self.downed) {
@@ -252,6 +371,18 @@ export class ArenaScene extends Phaser.Scene {
       if (this.prevHp > 0 && self.hp < this.prevHp - 0.5) {
         this.app.ui.damageFlash();
         sfx.hit(0.5);
+        // Play hurt animation
+        const playerData = this.playerSprites.get(self.id);
+        if (playerData && !playerData.isShooting) {
+          playerData.sprite.play('player_hurt');
+          playerData.currentAnim = 'player_hurt';
+          this.time.delayedCall(200, () => {
+            if (playerData.sprite.active) {
+              playerData.sprite.play(playerData.isMoving ? 'player_walk' : 'player_idle');
+              playerData.currentAnim = playerData.isMoving ? 'player_walk' : 'player_idle';
+            }
+          });
+        }
       }
       this.prevHp = self.hp;
     }
@@ -284,30 +415,93 @@ export class ArenaScene extends Phaser.Scene {
         const pitch = e.w === 'raygun' ? 620 : e.w === 'ptrs' ? 110 : 240;
         sfx.shoot(v * (e.p === this.selfId ? 1 : 0.8), pitch);
         if (e.p === this.selfId) {
-          const len = 460;
-          this.tracers.push({
-            x1: this.selfPos.x,
-            y1: this.selfPos.y,
-            x2: this.selfPos.x + Math.cos(this.localAim) * len,
-            y2: this.selfPos.y + Math.sin(this.localAim) * len,
-            life: 0.07,
-          });
-          this.muzzle(this.selfPos.x, this.selfPos.y, this.localAim);
+          const style = tracerStyle(e.w);
+          // Shotguns fan their pellets into a visible cone.
+          const pellets = e.w === 'trench' ? 5 : 1;
+          const fan = e.w === 'trench' ? 0.085 : 0;
+          for (let i = 0; i < pellets; i++) {
+            const a =
+              this.localAim + (pellets > 1 ? (i / (pellets - 1) - 0.5) * 2 * fan : 0);
+            this.tracers.push({
+              x1: this.selfPos.x,
+              y1: this.selfPos.y,
+              x2: this.selfPos.x + Math.cos(a) * style.length,
+              y2: this.selfPos.y + Math.sin(a) * style.length,
+              life: 0.07,
+              w: e.w,
+            });
+          }
+          this.muzzle(this.selfPos.x, this.selfPos.y, this.localAim, e.w);
         }
         break;
       }
       case 'hit': {
         if (dist(e.x, e.y) < 1100) {
-          this.burst(e.x, e.y, 'blood', 3);
+          this.particleSystem.bloodSplatter(e.x, e.y, 1);
+          if (e.w) {
+            const style = tracerStyle(e.w);
+            this.particleSystem.impactSparks(
+              e.x,
+              e.y,
+              style.color,
+              e.w === 'raygun' ? 10 : e.w === 'trench' ? 5 : 3,
+            );
+          }
           sfx.hit(vol(e.x, e.y));
         }
         break;
       }
+      case 'wall': {
+        if (dist(e.x, e.y) < 1100) {
+          const style = tracerStyle(e.w);
+          this.particleSystem.impactSparks(e.x, e.y, style.color, e.w === 'trench' ? 9 : 6);
+          sfx.hit(vol(e.x, e.y) * 0.7);
+        }
+        break;
+      }
+      case 'chain': {
+        this.particleSystem.chainLightning(e.x1, e.y1, e.x2, e.y2);
+        if (dist(e.x2, e.y2) < 1300) sfx.chain();
+        break;
+      }
+      case 'gravity': {
+        this.particleSystem.gravityWell(e.x, e.y);
+        if (dist(e.x, e.y) < 1300) sfx.gravity();
+        break;
+      }
+      case 'toxic': {
+        this.particleSystem.poisonCloud(e.x, e.y);
+        if (dist(e.x, e.y) < 1300) sfx.toxic();
+        break;
+      }
+      case 'friendly': {
+        this.particleSystem.bloodSplatter(e.x, e.y, 1.2);
+        const target = snap.players.find((pl) => pl.id === e.target);
+        if (e.p === this.selfId) {
+          this.app.ui.toast(`You hit ${target?.name ?? 'a teammate'}!`, true);
+        } else if (e.target === this.selfId) {
+          this.app.ui.toast(`${snap.players.find((pl) => pl.id === e.p)?.name ?? 'A teammate'} shot you!`, true);
+        }
+        sfx.hit(vol(e.x, e.y));
+        break;
+      }
       case 'kill': {
         if (dist(e.x, e.y) < 1100) {
-          this.burst(e.x, e.y, 'blood', e.tier === 'baby' ? 3 : 6);
+          this.particleSystem.bloodSplatter(e.x, e.y, e.tier === 'baby' ? 0.5 : 1.5);
           sfx.kill(vol(e.x, e.y));
           if (e.p === this.selfId) this.popText(e.x, e.y, `+${e.pts}`, '#ffd24a');
+          
+          // Check for lifesteal effect
+          const killer = snap.players.find(p => p.id === e.p);
+          if (killer && killer.upgrades.lifesteal) {
+            this.particleSystem.healEffect(e.x, e.y);
+            if (e.p === this.selfId) sfx.lifesteal();
+          }
+          
+          // Check for death touch visual
+          if (killer && killer.upgrades.deathaura) {
+            this.particleSystem.deathTouchFlash(e.x, e.y);
+          }
         }
         break;
       }
@@ -337,6 +531,10 @@ export class ArenaScene extends Phaser.Scene {
         const p = snap.players.find((pl) => pl.id === e.p);
         this.app.ui.toast(`${p?.name ?? 'A survivor'} revived`);
         sfx.revive();
+        // Revive particle effect
+        if (p) {
+          this.particleSystem.healEffect(p.x, p.y);
+        }
         break;
       }
       case 'powerup':
@@ -348,12 +546,8 @@ export class ArenaScene extends Phaser.Scene {
         sfx.wave();
         break;
       case 'gameover':
-        sfx.gameover();
-        break;
-      case 'shop_open':
-        if (e.playerId === this.selfId) {
-          this.app.ui.showShop();
-        }
+        if (snap.hardcore) sfx.hardcoreDeath();
+        else sfx.gameover();
         break;
     }
   }
@@ -376,6 +570,13 @@ export class ArenaScene extends Phaser.Scene {
       angle = Math.atan2(world.y - this.selfPos.y, world.x - this.selfPos.x);
     }
     const fire = ptr.leftButtonDown() && this.lastSelf != null && !this.lastSelf.downed && !this.lastSelf.dead;
+
+    // Flashlight toggle
+    if (Phaser.Input.Keyboard.JustDown(this.keys.F)) {
+      this.flashlightEnabled = !this.flashlightEnabled;
+      this.lightShader.setFlashlightEnabled(this.flashlightEnabled);
+    }
+
     return { moveX: mx, moveY: my, angle, fire };
   }
 
@@ -402,11 +603,8 @@ export class ArenaScene extends Phaser.Scene {
       this.fpsFrames = 0;
     }
 
-    const input = this.readInput();
-    this.localAim = input.angle;
-
     if (this.mode === 'solo' && this.sim) {
-      this.sim.setInput(this.selfId, input);
+      this.sim.setInput(this.selfId, this.readInput());
       this.soloAcc += dt;
       const step = 1 / 30;
       let guard = 0;
@@ -421,6 +619,9 @@ export class ArenaScene extends Phaser.Scene {
       }
     }
 
+    const input = this.readInput();
+    this.localAim = input.angle;
+
     if (this.mode === 'coop' && this.net) {
       this.sendAcc += dt;
       if (this.sendAcc >= 0.05) {
@@ -429,6 +630,9 @@ export class ArenaScene extends Phaser.Scene {
       }
       if (this.lastSelf && !this.lastSelf.downed && !this.lastSelf.dead) {
         stepPlayer(this.selfPos, input.moveX, input.moveY, 250, dt);
+        if (this.lastSnap?.hardcore) {
+          collideCircleWithWalls(this.selfPos, PLAYER_RADIUS, this.mazeWalls);
+        }
         this.selfPos.x = Phaser.Math.Clamp(this.selfPos.x, 30, ARENA_W - 30);
         this.selfPos.y = Phaser.Math.Clamp(this.selfPos.y, 30, ARENA_H - 30);
       }
@@ -449,7 +653,30 @@ export class ArenaScene extends Phaser.Scene {
       this.updatePromptAndHud(sample);
     }
 
-    this.updateDarkness();
+    // Update rendering systems
+    this.updateRenderingSystems(dt);
+  }
+
+  private updateRenderingSystems(dt: number): void {
+    if (!this.lastSnap || !this.lastSelf) return;
+
+    this.flashlightAngle = this.localAim;
+
+    // Update light shader
+    this.lightShader.update(dt);
+    this.lightShader.render(
+      this.selfPos.x,
+      this.selfPos.y,
+      this.flashlightAngle,
+      this.flashlightEnabled
+    );
+
+    // Add death touch aura light if player has it
+    if (this.lastSelf.upgrades.deathaura) {
+      this.lightShader.addDeathAuraLight(this.selfPos.x, this.selfPos.y, this.selfId);
+    } else {
+      this.lightShader.removeDeathAuraLight(this.selfId);
+    }
   }
 
   private handleActions(): void {
@@ -467,6 +694,18 @@ export class ArenaScene extends Phaser.Scene {
     if (Phaser.Input.Keyboard.JustDown(k.R)) {
       this.act('reload');
       sfx.reload();
+      // Play reload animation
+      const playerData = this.playerSprites.get(this.selfId);
+      if (playerData && !playerData.isShooting) {
+        playerData.sprite.play('player_reload');
+        playerData.currentAnim = 'player_reload';
+        this.time.delayedCall(500, () => {
+          if (playerData.sprite.active) {
+            playerData.sprite.play(playerData.isMoving ? 'player_walk' : 'player_idle');
+            playerData.currentAnim = playerData.isMoving ? 'player_walk' : 'player_idle';
+          }
+        });
+      }
     }
     if (Phaser.Input.Keyboard.JustDown(k.E)) this.act('interact');
     if (Phaser.Input.Keyboard.JustDown(k.ONE)) this.act('switch', 0);
@@ -482,38 +721,72 @@ export class ArenaScene extends Phaser.Scene {
     for (const p of sample.players) {
       seenPlayers.add(p.id);
       const isSelf = p.id === selfId;
-      const key = playerKey(p.id, isSelf);
       let entry = this.playerSprites.get(p.id);
+      
       if (!entry) {
-        const img = this.add.image(p.x, p.y, key).setDepth(20);
+        const sprite = this.add.sprite(p.x, p.y, 'player').setDepth(20).setScale(SPRITE_SCALE);
+        sprite.play('player_idle');
         const label = this.add
-          .text(p.x, p.y - 30, isSelf ? 'you' : p.name, {
-            fontFamily: 'ui-monospace, Consolas, monospace',
-            fontSize: '10px',
+          .text(p.x, p.y - 40, isSelf ? 'you' : p.name, {
+            fontFamily: '"Press Start 2P", ui-monospace, Consolas, monospace',
+            fontSize: '8px',
             color: isSelf ? '#ffe08a' : '#b9cfc3',
           })
           .setOrigin(0.5)
           .setDepth(26);
-        entry = { img, label };
+        entry = { 
+          sprite, 
+          label, 
+          currentAnim: 'player_idle', 
+          isMoving: false, 
+          isShooting: false, 
+          shootTimer: 0 
+        };
         this.playerSprites.set(p.id, entry);
       }
-      if (entry.img.texture.key !== key) entry.img.setTexture(key);
+
       const px = isSelf ? this.selfPos.x : p.x;
       const py = isSelf ? this.selfPos.y : p.y;
-      entry.img.setPosition(px, py);
-      entry.img.setRotation(isSelf ? this.localAim : p.angle);
-      entry.img.setAlpha(p.dead ? 0.18 : p.downed ? 0.55 : 1);
-      if (p.downed) entry.img.setTint(0xff8a7a);
-      else entry.img.clearTint();
-      entry.label.setPosition(px, py - 30);
+      entry.sprite.setPosition(px, py);
+      entry.sprite.setRotation(isSelf ? this.localAim : p.angle);
+      entry.sprite.setAlpha(p.dead ? 0.18 : p.downed ? 0.55 : 1);
+      if (p.downed) entry.sprite.setTint(0xff8a7a);
+      else entry.sprite.clearTint();
+      entry.label.setPosition(px, py - 40);
       entry.label.setText(p.dead ? `${p.name} (dead)` : p.downed ? `${p.name} DOWN` : isSelf ? 'you' : p.name);
       entry.label.setColor(p.downed ? '#ff8f83' : isSelf ? '#ffe08a' : '#b9cfc3');
       entry.label.setVisible(!p.dead);
-      entry.img.setDepth(p.downed ? 19 : 20);
+      entry.sprite.setDepth(p.downed ? 19 : 20);
+
+      // Handle animations - estimate movement from position change
+      const isMoving = !isSelf && (Math.abs(p.x - entry.sprite.x) > 0.5 || Math.abs(p.y - entry.sprite.y) > 0.5);
+      const wasMoving = entry.isMoving;
+      entry.isMoving = isMoving;
+
+      // Shooting animation (only for self) - use local input fire state
+      const isFiring = this.input.activePointer.leftButtonDown() && !p.dead && !p.downed;
+      if (p.id === selfId && isFiring) {
+        entry.shootTimer = 0.15;
+      }
+      if (entry.shootTimer > 0) {
+        entry.shootTimer -= dt;
+        if (!entry.isShooting) {
+          entry.isShooting = true;
+          entry.sprite.play('player_shoot');
+          entry.currentAnim = 'player_shoot';
+        }
+      } else if (entry.isShooting) {
+        entry.isShooting = false;
+        entry.sprite.play(isMoving ? 'player_walk' : 'player_idle');
+        entry.currentAnim = isMoving ? 'player_walk' : 'player_idle';
+      } else if (isMoving !== wasMoving) {
+        entry.sprite.play(isMoving ? 'player_walk' : 'player_idle');
+        entry.currentAnim = isMoving ? 'player_walk' : 'player_idle';
+      }
     }
     for (const [id, entry] of this.playerSprites) {
       if (!seenPlayers.has(id)) {
-        entry.img.destroy();
+        entry.sprite.destroy();
         entry.label.destroy();
         this.playerSprites.delete(id);
       }
@@ -522,21 +795,30 @@ export class ArenaScene extends Phaser.Scene {
     const seenZ = new Set<number>();
     for (const z of sample.zombies) {
       seenZ.add(z.id);
-      let img = this.zombieSprites.get(z.id);
-      const key = 'z_' + z.tier;
-      if (!img) {
-        img = this.add.image(z.x, z.y, key).setDepth(10);
-        this.zombieSprites.set(z.id, img);
+      let sprite = this.zombieSprites.get(z.id);
+      const animKey = `zombie_${z.tier}`;
+      
+      if (!sprite) {
+        sprite = this.add.sprite(z.x, z.y, animKey).setDepth(10).setScale(SPRITE_SCALE);
+        sprite.play(`${animKey}_idle`);
+        this.zombieSprites.set(z.id, sprite);
       }
-      img.setTexture(key);
-      img.setPosition(z.x, z.y);
-      img.setRotation(Math.atan2(this.selfPos.y - z.y, this.selfPos.x - z.x));
-      if (z.hit > 0) img.setTintFill(0xffffff);
-      else img.clearTint();
+      
+      sprite.setPosition(z.x, z.y);
+      sprite.setRotation(Math.atan2(this.selfPos.y - z.y, this.selfPos.x - z.x));
+      
+      if (z.hit > 0) {
+        sprite.setTintFill(0xffffff);
+      } else {
+        sprite.clearTint();
+      }
+
+      // Play walk animation if moving (we can infer from position change, but for now use idle)
+      // In a full implementation, we'd track velocity
     }
-    for (const [id, img] of this.zombieSprites) {
+    for (const [id, sprite] of this.zombieSprites) {
       if (!seenZ.has(id)) {
-        img.destroy();
+        sprite.destroy();
         this.zombieSprites.delete(id);
       }
     }
@@ -550,20 +832,23 @@ export class ArenaScene extends Phaser.Scene {
     const seen = new Set<number>();
     for (const pu of snap.pickups) {
       seen.add(pu.id);
-      let c = this.pickupSprites.get(pu.id);
-      if (!c) {
-        c = this.add.container(pu.x, pu.y).setDepth(8);
-        const orb = this.add.image(0, 0, 'orb_' + pu.type);
-        const icon = this.add.image(0, 0, 'icon_' + pu.type).setScale(1);
-        c.add([orb, icon]);
-        this.pickupSprites.set(pu.id, c);
+      let sprite = this.pickupSprites.get(pu.id);
+      const animKey = `pickup_${pu.type}_anim`;
+      
+      if (!sprite) {
+        sprite = this.add.sprite(pu.x, pu.y, `pickup_${pu.type}`).setDepth(8).setScale(SPRITE_SCALE);
+        if (this.anims.exists(animKey)) {
+          sprite.play(animKey);
+        }
+        this.pickupSprites.set(pu.id, sprite);
       }
-      c.setPosition(pu.x, pu.y + Math.sin(this.time.now / 240 + pu.id) * 3);
-      c.setAlpha(pu.ttl < 5 && Math.floor(this.time.now / 140) % 2 === 0 ? 0.4 : 1);
+      
+      sprite.setPosition(pu.x, pu.y + Math.sin(this.time.now / 240 + pu.id) * 3);
+      sprite.setAlpha(pu.ttl < 5 && Math.floor(this.time.now / 140) % 2 === 0 ? 0.4 : 1);
     }
-    for (const [id, c] of this.pickupSprites) {
+    for (const [id, sprite] of this.pickupSprites) {
       if (!seen.has(id)) {
-        c.destroy();
+        sprite.destroy();
         this.pickupSprites.delete(id);
       }
     }
@@ -573,19 +858,16 @@ export class ArenaScene extends Phaser.Scene {
     for (const it of list) {
       let m = this.machines.get(it.id);
       if (!m) {
-        const key =
-          it.kind === 'shop'
-            ? 'machine_shop'
-            : 'machine_' + it.kind;
-        const img = this.add.image(it.x, it.y, key).setDepth(5).setScale(1.15);
+        const key = it.kind === 'shop' ? 'shop_building' : 'pap_machine';
+        const img = this.add.image(it.x, it.y, key).setDepth(5).setScale(SPRITE_SCALE * 2);
         const label = this.add
-          .text(it.x, it.y - 56, '', {
-            fontFamily: 'ui-monospace, Consolas, monospace',
-            fontSize: '11px',
+          .text(it.x, it.y - 70, '', {
+            fontFamily: '"Press Start 2P", ui-monospace, Consolas, monospace',
+            fontSize: '8px',
             align: 'center',
             color: '#d7e4dc',
-            backgroundColor: 'rgba(6,10,8,0.65)',
-            padding: { x: 5, y: 3 },
+            backgroundColor: 'rgba(6,10,8,0.8)',
+            padding: { x: 4, y: 3 },
           })
           .setOrigin(0.5, 1)
           .setDepth(25);
@@ -602,76 +884,100 @@ export class ArenaScene extends Phaser.Scene {
 
   private renderTracers(snap: Snapshot, dt: number): void {
     this.tracerG.clear();
+    
+    // Other players' bullets
     for (const b of snap.bullets) {
       if (b.owner === this.selfId) continue;
-      this.tracerG.lineStyle(2, 0xffe9a8, 0.9 * b.t);
+      const style = tracerStyle(b.w);
+      this.tracerG.lineStyle(style.width * SPRITE_SCALE, style.color, 0.9 * b.t);
       this.tracerG.beginPath();
       this.tracerG.moveTo(b.x1, b.y1);
       this.tracerG.lineTo(b.x2, b.y2);
       this.tracerG.strokePath();
     }
 
+    // Local tracers
     for (const t of this.tracers) {
       t.life -= dt;
+      const style = tracerStyle(t.w);
       const a = Math.max(0, t.life / 0.07);
-      this.tracerG.lineStyle(2, 0xfff3c4, 0.85 * a);
+      this.tracerG.lineStyle(style.width * SPRITE_SCALE, style.color, 0.85 * a);
       this.tracerG.beginPath();
       this.tracerG.moveTo(t.x1, t.y1);
       this.tracerG.lineTo(t.x2, t.y2);
       this.tracerG.strokePath();
     }
     this.tracers = this.tracers.filter((t) => t.life > 0);
-
     this.tracerG.setDepth(30);
   }
 
-  private updateDarkness(): void {
-    const cam = this.cameras.main;
-    const w = this.scale.width;
-    const h = this.scale.height;
-    const wv = cam.worldView;
-    if (!wv || wv.width <= 0) return;
+  private muzzle(x: number, y: number, angle: number, weaponType: string = 'default'): void {
+    const muzzleKey = WEAPON_MUZZLE_KEYS[weaponType] || 'muzzle_flash';
+    const projectileKey = WEAPON_PROJECTILE_KEYS[weaponType] || 'bullet_spark';
+    
+    // Muzzle flash sprite
+    const mx = x + Math.cos(angle) * 26;
+    const my = y + Math.sin(angle) * 26;
+    
+    const flashSprite = this.add
+      .sprite(mx, my, muzzleKey)
+      .setDepth(31)
+      .setScale(SPRITE_SCALE)
+      .setRotation(angle);
+    
+    // Play muzzle flash animation (3 frames)
+    flashSprite.play(`${muzzleKey}_anim`);
+    flashSprite.once('animationcomplete', () => flashSprite.destroy());
 
-    const px = ((this.selfPos.x - wv.x) / wv.width) * w;
-    const py = ((this.selfPos.y - wv.y) / wv.height) * h;
-    const flash = Math.max(140, this.lastSelf?.flash ?? BASE_FLASH_RADIUS) * (w / wv.width);
+    // Muzzle flash particles
+    this.particleSystem.muzzleFlash(x, y, angle, weaponType);
 
-    const s = flash / 150;
-    this.flashImg.setPosition(px, py).setScale(s);
+    // Muzzle flash light
+    this.lightShader.addMuzzleFlash(
+      mx,
+      my,
+      angle,
+      weaponType
+    );
 
-    const half = 256 * s;
-    const left = px - half;
-    const right = px + half;
-    const top = py - half;
-    const bottom = py + half;
-
-    this.darkG.clear();
-    this.darkG.fillStyle(0x000000, 1);
-    if (top > 0) this.darkG.fillRect(0, 0, w, top);
-    if (bottom < h) this.darkG.fillRect(0, bottom, w, h - bottom);
-    const segTop = Math.max(0, top);
-    const segH = Math.min(h, bottom) - segTop;
-    if (segH > 0) {
-      if (left > 0) this.darkG.fillRect(0, segTop, left, segH);
-      if (right < w) this.darkG.fillRect(right, segTop, w - right, segH);
+    // Projectile trail for special weapons
+    if (weaponType === 'raygun' || weaponType === 'ptrs') {
+      this.addProjectileTrail(x, y, angle, projectileKey, weaponType);
     }
-
-    this.vignette.setPosition(w / 2, h / 2).setDisplaySize(w, h);
   }
 
-  private muzzle(x: number, y: number, angle: number): void {
-    const img = this.add
-      .image(x + Math.cos(angle) * 26, y + Math.sin(angle) * 26, 'spark')
-      .setDepth(31)
-      .setTint(0xfff0b0)
-      .setScale(2.2);
-    this.tweens.add({
-      targets: img,
-      alpha: 0,
-      scale: 0.4,
-      duration: 90,
-      onComplete: () => img.destroy(),
-    });
+  private addProjectileTrail(x: number, y: number, angle: number, projectileKey: string, weaponType: string): void {
+    const range = weaponType === 'ptrs' ? 1600 : 1200;
+    const endX = x + Math.cos(angle) * range;
+    const endY = y + Math.sin(angle) * range;
+    
+    // Add light along the path
+    if (weaponType === 'raygun') {
+      this.lightShader.addLight({
+        x: endX,
+        y: endY,
+        radius: 80,
+        color: 0x7dffb0,
+        intensity: 1.5,
+        falloff: 0.5,
+        type: 'explosion',
+        lifetime: 0.1,
+        age: 0,
+      });
+      this.particleSystem.chainLightning(x, y, endX, endY);
+    } else if (weaponType === 'ptrs') {
+      this.lightShader.addLight({
+        x: endX,
+        y: endY,
+        radius: 100,
+        color: 0xff4444,
+        intensity: 2,
+        falloff: 0.3,
+        type: 'explosion',
+        lifetime: 0.15,
+        age: 0,
+      });
+    }
   }
 
   private burst(x: number, y: number, key: string, count: number): void {
@@ -691,15 +997,15 @@ export class ArenaScene extends Phaser.Scene {
         scale: 0.15,
         duration: 260 + Math.random() * 260,
         onComplete: () => img.destroy(),
-      });
+      })
     }
   }
 
   private popText(x: number, y: number, text: string, color: string): void {
     const t = this.add
       .text(x, y, text, {
-        fontFamily: 'ui-monospace, Consolas, monospace',
-        fontSize: '14px',
+        fontFamily: '"Press Start 2P", ui-monospace, Consolas, monospace',
+        fontSize: '10px',
         color,
         fontStyle: 'bold',
       })
@@ -711,7 +1017,7 @@ export class ArenaScene extends Phaser.Scene {
       alpha: 0,
       duration: 720,
       onComplete: () => t.destroy(),
-    });
+    })
   }
 
   // --------------------------------------------------------------- hud
@@ -772,7 +1078,9 @@ export class ArenaScene extends Phaser.Scene {
         fps: this.fps,
         upgradeTotal: upgradeTotalLevel(self.upgrades ?? {}),
         upgradeMax: upgradeMaxTotal(Object.keys(UPGRADE_MAP).length),
-      });
+      })
     }
   }
 }
+
+export default ArenaScene;

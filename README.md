@@ -21,8 +21,8 @@ npm run dev
 - Client: <http://localhost:5173>
 - Server: <http://localhost:8080> (health at `/health`, rooms at `/rooms`)
 
-Open the client, enter a name, then **Play solo** or **Create coop room**.
-Share the 4-character room code so friends can join.
+Open the client, enter a name, then choose **Normal** or **Hardcore**, then **Play solo** or
+**Create coop room**. Share the 4-character room code so friends can join.
 
 ### Controls
 
@@ -32,21 +32,30 @@ Share the 4-character room code so friends can join.
 | Mouse | Aim |
 | Left mouse | Fire (hold for automatic weapons) |
 | `R` | Reload |
-| `E` | Buy perk / Pack-a-Punch / revive a teammate |
+| `E` | Shop / Pack-a-Punch / revive a teammate |
+| `F` | Toggle flashlight |
 | `1` `2` | Swap weapon |
-| `1` `2` `3` | Pick a level-up card while paused |
-| Click | Select upgrade card while paused |
+| `1` `2` `3` | Pick or vote for a level-up card |
+| Click | Select or vote for an upgrade card |
 
 ### Renderer
 
-The game defaults to Phaser's **Canvas** renderer. It performs well here because the game is server-synced (12 Hz) and only draws flashlight-culled sprites, and it works in every browser — including headless or software-GL environments where WebGL framebuffers come back incomplete (which would leave a black canvas). If you know your target environment supports WebGL reliably and want it, opt in with `?webgl=1` on the client URL.
+The game defaults to Phaser's **WebGL** renderer for the 8x8 pixel-art light shader, and
+falls back to **Canvas** automatically when WebGL is unavailable. If WebGL misbehaves in your
+browser, force Canvas with `?canvas=1` on the client URL.
 
 ---
 
 ## Gameplay
 
-- **Waves** spawn continuously across the whole open arena. Zombies approach from every
-  direction and orbit/encircle the players rather than queueing up in a line.
+- **Modes:** **Normal** is the open arena with downed revives and an always-open shop.
+  **Hardcore** generates a deterministic ring maze around a central plaza, spawns **1.5x**
+  zombies, enforces **permadeath**, enables **friendly fire**, and keeps the **shop closed
+  during active waves**. The host picks the mode when creating a coop room; the lobby and
+  HUD show a HARDCORE badge.
+- **Waves** spawn continuously across the whole arena. Zombies approach from every
+  direction and orbit/encircle the players rather than queueing up in a line. In Hardcore
+  they path through the maze using a cached flow field.
 - **Zombie tiers** (each wave weights later tiers in):
 
   | Tier | Points | Notes |
@@ -69,10 +78,11 @@ The game defaults to Phaser's **Canvas** renderer. It performs well here because
   points, **weapon unlocks** (MP-40, STG-44, Trench Gun, MG-42, PTRS-41,
   Ray Gun), **Armor Piercing** (bullets penetrate zombies), **Explosive Rounds** (AOE), and **Death Touch** (zombies that get
   close die). Each upgrade can be leveled up to **20**. A **TOTAL** stat shows
-  your combined upgrade levels in the HUD. Zombies **fully pause** while any
-  player has an unresolved choice. If you don't pick within **12 seconds**,
-  one is auto-selected (or click the card). Starting at wave 12, zombies that touch the player
-  just die.
+  your combined upgrade levels in the HUD. In **coop**, everyone votes on one shared
+  set of cards: majority wins, live vote counts are shown on the cards, and ties are
+  broken randomly after **5 seconds**. In **solo**, you pick directly or the game
+  auto-selects after **12 seconds**. Zombies freeze while any choice is unresolved.
+  Starting at wave 12, zombies that touch the player just die.
 - **Downed / revive:** going down puts you in a bleed-out state; teammates stand
   next to you and hold `E` to revive. Quick Revive gives a self-revive.
 - **Flashlight:** your flashlight radius determines what is visible. The server
@@ -87,9 +97,10 @@ The game defaults to Phaser's **Canvas** renderer. It performs well here because
 ```
 shared/   deterministic simulation + data, used by BOTH server and client
   src/sim/Game.ts   GameSim: movement, hitscan, AI, waves, points, perks,
-                     Pack-a-Punch, power-ups, level-ups/pause, revive, snapshots
+                     Pack-a-Punch, power-ups, level-ups/voting, revive, snapshots
+  src/maze.ts       deterministic hardcore maze generation + wall collision/raycasts
   src/types.ts      wire types (InputState, Snapshot, ClientMsg, ServerMsg, …)
-  src/config.ts     arena size, tick rate, flashlight, XP, pause time
+  src/config.ts     arena size, tick rate, flashlight, XP, pause time, hardcore tuning
   src/zombies.ts    tier stats + wave weights
   src/weapons.ts    weapon table + upgrade pool + costs (no reserve ammo)
   src/perks.ts      perk table
@@ -97,15 +108,15 @@ shared/   deterministic simulation + data, used by BOTH server and client
 
 server/   authoritative room server
   src/index.ts      HTTP + WebSocket entry, static client hosting, flood limits
-  src/Room.ts       room codes, lobby/ready, 12 Hz loop, host migration, disconnect
+  src/Room.ts       room codes, lobby/ready, 30 Hz loop, host migration, disconnect
 
 client/   Phaser game + HTML/CSS UI overlay
   src/app.ts        app controller (modes, rooms, scene lifecycle)
   src/scenes/       BootScene (procedural textures) + ArenaScene (world render)
-  src/ui.ts         menus, lobby, HUD, upgrade cards, game over, minimap
+  src/rendering/    PixelArtAssets (8x8 art), LightShader, ParticleSystem
+  src/ui.ts         menus, lobby, HUD, update voting cards, game over, minimap
   src/view.ts       snapshot interpolation buffer
   src/net.ts        WebSocket client with auto ws/wss URL selection
-  src/textures.ts   procedural textures (floor, players, zombies, machines, …)
   src/audio.ts      WebAudio synthesized SFX
 ```
 
@@ -113,11 +124,14 @@ Key decisions:
 
 - **One simulation, two hosts.** `GameSim` runs authoritatively on the server in
   co-op and locally in solo, so gameplay is identical in both modes.
-- **Server-authoritative, 12 Hz.** Clients send input at ~20 Hz, interpolate
+- **Server-authoritative, 30 Hz.** Clients send input at ~20 Hz, interpolate
   snapshots with a ~100 ms buffer, and predict their own movement locally. A
   large correction snaps the predicted position.
 - **Per-viewer snapshots.** Zombies outside the viewer's flashlight radius are
   culled before serialization, which keeps bandwidth bounded as zombie counts grow.
+- **Spatial-hash AI.** Boids only query the surrounding 3x3 cells and cap neighbour
+  checks, so late waves stay near O(n) instead of O(n²). Hardcore maze pathing uses
+  a multi-source BFS flow field rebuilt a few times per second.
 - **HTML/CSS overlay.** Menus, lobby, HUD, minimap and upgrade cards are DOM, not
   canvas; Phaser renders only the world.
 - **No asset files.** Textures are drawn to canvases at boot; SFX are synthesized
@@ -185,7 +199,7 @@ The target is Render's free/starter tier (roughly 0.1 CPU, 512 MB). Defaults are
 tuned to be playable there, but if you push for 20 players and huge hordes, adjust
 these in `shared/src/config.ts`:
 
-- `TICK_RATE` — default `12`. Lower to `10` to save CPU, raise to `15` for smoother
+- `TICK_RATE` — default `30`. Lower to `20` to save CPU, raise for smoother
   co-op at the cost of CPU/bandwidth.
 - `MAX_ZOMBIES_ALIVE` — default `1200`. Drop to `500–700` on very small instances.
 - `BASE_FLASH_RADIUS` / culling margin (in `Game.snapshotFor`) — smaller radius means
@@ -202,7 +216,6 @@ rooms and runs. There is no reconnect/resume yet.
 
 ## Known limitations
 
-- No PvP, no barriers/traversal building — the arena is open by design.
-- Leaderboard is per-browser (`localStorage`), not a global backend (server-dependent leaderboard coming soon).
+- No PvP or player-built barriers. The Normal arena is open; Hardcore adds a fixed maze.
+- The leaderboard is server-backed for online play and cached locally in the browser.
 - No reconnect into an in-progress match.
-- Procedural visuals favor performance and clarity over detail (8x8 pixel art + shaders coming soon).

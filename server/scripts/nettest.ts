@@ -40,7 +40,7 @@ function send(ws: WebSocket, msg: ClientMsg): void {
 async function main(): Promise<void> {
   const host = await open();
   const joinP = waitFor(host, 'joined');
-  send(host, { t: 'create', name: 'Host' });
+  send(host, { t: 'create', name: 'Host', hardcore: true });
   const joined = await joinP;
   console.log('room code:', joined.code, 'host id:', joined.playerId);
 
@@ -50,7 +50,9 @@ async function main(): Promise<void> {
   const gJoined = await gJoinP;
   console.log('guest joined:', gJoined.playerId);
 
-  await waitFor(host, 'lobby');
+  const lobby = await waitFor(host, 'lobby');
+  console.log('lobby hardcore:', lobby.hardcore);
+  if (!lobby.hardcore) throw new Error('hardcore flag missing from lobby');
   send(guest, { t: 'ready', ready: true });
   await waitFor(host, 'lobby');
 
@@ -100,6 +102,10 @@ async function main(): Promise<void> {
       s.zombiesLeft,
       'paused:',
       s.paused,
+      'hardcore:',
+      s.hardcore,
+      'mazeSeed:',
+      s.mazeSeed,
     );
     console.log('max visible zombies:', zombiesSeen);
     console.log('host self:', me ? `hp=${me.hp} points=${me.points} kills=${me.kills} lvl=${me.level}` : 'missing');

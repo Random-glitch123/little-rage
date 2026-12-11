@@ -57,11 +57,13 @@ export class Room {
   clients = new Map<string, Client>();
   sim: GameSim | null = null;
   started = false;
+  hardcore = false;
   private timer: NodeJS.Timeout | null = null;
   private createdAt = Date.now();
 
-  constructor(code: string) {
+  constructor(code: string, hardcore = false) {
     this.code = code;
+    this.hardcore = hardcore;
   }
 
   get size(): number {
@@ -115,6 +117,7 @@ export class Room {
       code: this.code,
       host: this.hostId,
       started: this.started,
+      hardcore: this.hardcore,
       players: this.lobbyPlayers(),
     };
     for (const c of this.clients.values()) send(c.ws, msg);
@@ -132,7 +135,7 @@ export class Room {
     if (this.started || this.clients.size === 0) return;
     this.started = true;
     const roster = Array.from(this.clients.values()).map((c) => ({ id: c.id, name: c.name }));
-    this.sim = new GameSim('coop', roster);
+    this.sim = new GameSim('coop', roster, { hardcore: this.hardcore });
     for (const c of this.clients.values()) send(c.ws, { t: 'started', you: c.id });
 
     const dt = 1 / TICK_RATE;
@@ -162,6 +165,12 @@ export class Room {
       case 'pick': {
         if (this.started && this.sim && typeof msg.id === 'string') {
           this.sim.pickUpgrade(client.id, msg.id);
+        }
+        break;
+      }
+      case 'vote': {
+        if (this.started && this.sim && typeof msg.upgradeId === 'string') {
+          this.sim.voteUpgrade(client.id, msg.upgradeId);
         }
         break;
       }

@@ -144,6 +144,43 @@ class Sfx {
     this.tone(180, 0.6, 'sawtooth', 0.08, 50);
     window.setTimeout(() => this.tone(120, 0.8, 'sawtooth', 0.07, 40), 220);
   }
+
+  chain(): void {
+    this.noise(0.12, 0.1, 6000);
+    this.tone(1900, 0.08, 'square', 0.03, 520);
+    window.setTimeout(() => this.tone(1400, 0.07, 'square', 0.025, 380), 45);
+  }
+
+  fire(): void {
+    this.noise(0.28, 0.07, 900);
+    this.tone(90, 0.2, 'sawtooth', 0.03, 140);
+  }
+
+  gravity(): void {
+    this.tone(70, 0.5, 'sine', 0.07, 42);
+    this.tone(140, 0.4, 'triangle', 0.03, 90);
+  }
+
+  toxic(): void {
+    this.noise(0.4, 0.08, 420);
+    this.tone(160, 0.3, 'sine', 0.04, 110);
+  }
+
+  lifesteal(): void {
+    this.tone(420, 0.18, 'sine', 0.04, 760);
+  }
+
+  vote(): void {
+    this.tone(520, 0.09, 'square', 0.05);
+    window.setTimeout(() => this.tone(700, 0.09, 'square', 0.05), 80);
+    window.setTimeout(() => this.tone(940, 0.14, 'square', 0.045), 160);
+  }
+
+  hardcoreDeath(): void {
+    this.noise(0.5, 0.14, 320);
+    this.tone(90, 0.9, 'sawtooth', 0.08, 32);
+    window.setTimeout(() => this.tone(55, 1.1, 'sawtooth', 0.07, 24), 260);
+  }
 }
 
 export const sfx = new Sfx();

@@ -143,8 +143,8 @@ export class NetClient {
     }
   }
 
-  createRoom(name: string): void {
-    this.send({ t: 'create', name });
+  createRoom(name: string, hardcore = false): void {
+    this.send({ t: 'create', name, hardcore });
   }
 
   joinRoom(code: string, name: string): void {
@@ -169,6 +169,10 @@ export class NetClient {
 
   pick(id: string): void {
     this.send({ t: 'pick', id });
+  }
+
+  vote(upgradeId: string): void {
+    this.send({ t: 'vote', upgradeId });
   }
 
   buyGun(gunId: string, slot: number, cost: number): void {

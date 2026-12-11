@@ -121,6 +121,7 @@ const httpServer = createServer((req, res) => {
           code: r.code,
           players: r.size,
           started: r.started,
+          hardcore: r.hardcore,
         })),
       }),
     );
@@ -224,10 +225,12 @@ wss.on('connection', (ws) => {
       if (msg.t === 'create') {
         if (rooms.size >= MAX_ROOMS) return sendErr(ws, 'Server is full. Try again soon.');
         const code = makeRoomCode(new Set(rooms.keys()));
-        const room = new Room(code);
+        const room = new Room(code, !!msg.hardcore);
         rooms.set(code, room);
         room.add(client);
-        console.log(`[room] created ${code} by ${client.name}`);
+        console.log(
+          `[room] created ${code} by ${client.name}${room.hardcore ? ' (hardcore)' : ''}`,
+        );
         return;
       }
 

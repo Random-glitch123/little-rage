@@ -14,23 +14,49 @@ export class App {
   scene: ArenaScene | null = null;
   serverUrl = defaultServerUrl();
   lastMode: 'solo' | 'coop' = 'solo';
+  lastHardcore = false;
   lastName = loadName() || 'Survivor';
   gameRunning = false;
   inLobby = false;
   overShown = false;
 
   start(): void {
+    // Phaser boots immediately and Scale.RESIZE measures this element. It must
+    // have a real layout size before `new Phaser.Game(...)`, otherwise Phaser
+    // creates 0x0 framebuffer attachments (INCOMPLETE_ATTACHMENT).
+    const root = document.getElementById('game-root');
+    if (root) {
+      root.classList.remove('hidden');
+      const rect = root.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) {
+        root.style.position = 'fixed';
+        root.style.inset = '0';
+        root.style.width = '100vw';
+        root.style.height = '100vh';
+      }
+    }
+
     this.ui = new UI(this);
     this.ui.showMenu();
 
-    // Default to the Canvas renderer. This game is server-synced (12 Hz) and only
-    // draws flashlight-culled sprites, so Canvas performs well and works in every
-    // browser — including headless/software-GL environments where WebGL framebuffers
-    // come back incomplete (leaving Phaser's canvas black). Opt into WebGL with
-    // ?webgl=1 when you know the target environment supports it reliably.
-    const forceWebgl =
-      typeof location !== 'undefined' && new URLSearchParams(location.search).has('webgl');
-    const renderer = forceWebgl ? Phaser.WEBGL : Phaser.CANVAS;
+    // Use WebGL by default for pixel art shaders and light effects.
+    // Fallback to Canvas for environments where WebGL framebuffers are incomplete.
+    // Opt into Canvas with ?canvas=1 if needed.
+    const forceCanvas =
+      typeof location !== 'undefined' && new URLSearchParams(location.search).has('canvas');
+    
+    // Try WebGL first, fallback to Canvas if it fails
+    const tryWebGL = !forceCanvas;
+    let renderer = tryWebGL ? Phaser.WEBGL : Phaser.CANVAS;
+    
+    // Check for WebGL support
+    if (tryWebGL) {
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+      if (!gl) {
+        renderer = Phaser.CANVAS;
+      }
+    }
 
     this.game = new Phaser.Game({
       type: renderer,
@@ -43,27 +69,49 @@ export class App {
         height: '100%',
       },
       render: {
-        antialias: true,
-        roundPixels: false,
+        antialias: false, // Pixel perfect rendering
+        roundPixels: true,
+        pixelArt: true,
         powerPreference: 'high-performance',
       },
       disableContextMenu: true,
       scene: [BootScene, ArenaScene],
+      fps: {
+        target: 60,
+        forceSetTimeOut: true,
+      },
     });
+
+    // Handle WebGL context loss
+    if (renderer === Phaser.WEBGL) {
+      this.game.renderer.on('contextlost', () => {
+        console.warn('WebGL context lost, attempting to restore...');
+      });
+      this.game.renderer.on('contextrestored', () => {
+        console.log('WebGL context restored');
+        // Re-generate textures after context restore
+        this.game.scene.getScene('BootScene')?.scene.restart();
+      });
+    }
 
     this.game.events.once('boot-ready', () => {
       this.ui.showMenu();
+      console.info(
+        `[little-rage] renderer=${renderer === Phaser.WEBGL ? 'WebGL' : 'Canvas'} ` +
+          `canvas=${this.game.canvas.width}x${this.game.canvas.height}`,
+      );
     });
   }
 
   // ------------------------------------------------------------- solo
 
-  startSolo(name: string): void {
+  startSolo(name: string, hardcore = false): void {
     this.lastName = name;
+    this.lastHardcore = hardcore;
     saveName(name);
     this.lastMode = 'solo';
     sfx.ensure();
-    const sim = new GameSim('solo', [{ id: 'me', name }]);
+    const sim = new GameSim('solo', [{ id: 'me', name }], { hardcore });
     this.sim = sim;
     this.startArena({ mode: 'solo', sim, selfId: 'me' });
   }
@@ -86,8 +134,9 @@ export class App {
     return net;
   }
 
-  async createRoom(name: string): Promise<void> {
+  async createRoom(name: string, hardcore = false): Promise<void> {
     this.lastName = name;
+    this.lastHardcore = hardcore;
     saveName(name);
     sfx.ensure();
     this.ui.showLobby();
@@ -97,7 +146,7 @@ export class App {
       return;
     }
     this.inLobby = true;
-    net.createRoom(name);
+    net.createRoom(name, hardcore);
   }
 
   async joinRoom(code: string, name: string): Promise<void> {
@@ -183,7 +232,9 @@ export class App {
     if (this.lastMode === 'solo' && this.sim) {
       this.sim.pickUpgrade('me', id);
     } else {
-      this.net?.pick(id);
+      // Coop upgrades are decided by a vote; clicking a card is a vote, not an
+      // immediate pick.
+      this.net?.vote(id);
     }
   }
 
@@ -226,7 +277,7 @@ export class App {
 
   playAgain(): void {
     if (this.lastMode === 'solo') {
-      this.startSolo(this.lastName);
+      this.startSolo(this.lastName, this.lastHardcore);
     } else {
       this.toMenu();
     }

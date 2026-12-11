@@ -9,6 +9,15 @@
   --good: #5cf08a;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "Liberation Mono", monospace;
   --sans: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  --pixel: "Press Start 2P", "Cascadia Mono", Consolas, monospace;
+}
+
+@font-face {
+  font-family: "Press Start 2P";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/press-start-2p.woff2") format("woff2");
 }
 
 * {
@@ -36,8 +45,15 @@ body {
   display: block;
 }
 
+/* Keep the canvas laid out even when a menu is showing. `display:none` makes
+   Phaser's RESIZE scale mode measure 0x0 and create broken framebuffers. */
 #game-root.hidden {
-  display: none;
+  visibility: hidden;
+}
+
+#game-root canvas {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
 }
 
 .hidden {
@@ -874,4 +890,688 @@ button:disabled {
   .prompt {
     bottom: 150px;
   }
+}
+
+/* ============================================================
+   8-BIT PIXEL UI SKIN
+   ============================================================ */
+
+.screen {
+  background-color: #050806;
+  background-image:
+    linear-gradient(rgba(111, 224, 168, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(111, 224, 168, 0.035) 1px, transparent 1px);
+  background-size: 16px 16px;
+  padding: 16px;
+}
+
+.screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.16) 0,
+    rgba(0, 0, 0, 0.16) 2px,
+    transparent 2px,
+    transparent 4px
+  );
+  opacity: 0.55;
+}
+
+.panel {
+  position: relative;
+  border-radius: 0;
+  border: 3px solid #355846;
+  background: #0a110e;
+  padding: 20px 22px 18px;
+  box-shadow:
+    0 0 0 3px #000,
+    8px 8px 0 0 rgba(0, 0, 0, 0.75),
+    inset 0 0 0 3px #0f1b15;
+  backdrop-filter: none;
+}
+
+h1.title {
+  font-family: var(--pixel);
+  font-weight: 400;
+  font-size: clamp(24px, 4.4vw, 38px);
+  line-height: 1.15;
+  letter-spacing: 0;
+  color: #f4fff8;
+  text-shadow: 4px 4px 0 #000, 8px 8px 0 rgba(0, 0, 0, 0.35);
+}
+
+h1.title em {
+  color: var(--accent);
+  text-shadow: 4px 4px 0 #450b07, 8px 8px 0 rgba(0, 0, 0, 0.35);
+}
+
+.sub {
+  font-family: var(--pixel);
+  font-size: 7px;
+  line-height: 1.9;
+  letter-spacing: 1px;
+  margin: 8px 0 16px;
+}
+
+label.field {
+  margin-bottom: 10px;
+}
+
+label.field span,
+.lb h3,
+.codebox span,
+.hint,
+.error,
+.foot,
+.controls {
+  font-family: var(--pixel);
+}
+
+label.field span {
+  font-size: 7px;
+  letter-spacing: 0.5px;
+  margin-bottom: 8px;
+}
+
+input[type="text"] {
+  border-radius: 0;
+  border: 3px solid #2f4a3a;
+  background: #040806;
+  color: var(--ink);
+  font-family: var(--pixel);
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  padding: 11px 10px;
+  box-shadow: inset 3px 3px 0 #000;
+}
+
+input[type="text"]:focus {
+  border-color: var(--good);
+  box-shadow: inset 3px 3px 0 #000, 0 0 0 3px rgba(92, 240, 138, 0.12);
+}
+
+input.code {
+  font-size: 10px;
+  letter-spacing: 5px;
+}
+
+button {
+  border-radius: 0;
+  border: 3px solid #4a7a61;
+  background: #14231b;
+  color: #e7fff1;
+  font-family: var(--pixel);
+  font-size: 8px;
+  font-weight: 400;
+  letter-spacing: 0.5px;
+  padding: 13px 10px;
+  text-shadow: 2px 2px 0 #000;
+  box-shadow:
+    0 4px 0 #000,
+    inset 2px 2px 0 rgba(255, 255, 255, 0.08),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.5);
+  transition: none;
+}
+
+button:hover {
+  border-color: var(--good);
+  background: #1a3024;
+  transform: translate(-1px, -1px);
+  box-shadow:
+    1px 5px 0 #000,
+    inset 2px 2px 0 rgba(255, 255, 255, 0.1),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.5);
+}
+
+button:active {
+  transform: translateY(4px);
+  box-shadow: 0 0 0 #000, inset 2px 2px 0 rgba(0, 0, 0, 0.55);
+}
+
+button.primary {
+  background: #a8241a;
+  border-color: #ff6a5a;
+  color: #fff;
+  box-shadow:
+    0 4px 0 #4a0d09,
+    inset 2px 2px 0 rgba(255, 255, 255, 0.16),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.4);
+}
+
+button.primary:hover {
+  background: #c22d20;
+}
+
+button.good {
+  background: #167347;
+  border-color: #6dffb0;
+}
+
+button.ghost {
+  background: transparent;
+  border-color: #2c4437;
+  box-shadow: none;
+  color: var(--dim);
+}
+
+button.ghost:hover {
+  color: var(--ink);
+  border-color: #4a7a61;
+  box-shadow: none;
+  transform: none;
+}
+
+.row {
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.controls {
+  font-size: 7px;
+  line-height: 2;
+  margin-top: 14px;
+  padding-top: 12px;
+}
+
+.controls b {
+  color: var(--accent-2);
+}
+
+.lb {
+  margin-top: 10px;
+}
+
+.lb h3 {
+  font-size: 7px;
+  letter-spacing: 1px;
+}
+
+.lb-list {
+  gap: 4px;
+  font-family: var(--pixel);
+  font-size: 7px;
+}
+
+.lb-row {
+  border-radius: 0;
+  border: 2px solid #1d3026;
+  background: #070d0a;
+  padding: 5px 6px;
+}
+
+.lb-empty {
+  font-family: var(--pixel);
+  font-size: 7px;
+  line-height: 1.8;
+}
+
+.foot {
+  margin-top: 10px;
+  font-size: 6px;
+}
+
+.codebox b {
+  font-family: var(--pixel);
+  font-size: 26px;
+  letter-spacing: 10px;
+  text-shadow: 3px 3px 0 #000;
+}
+
+.playerlist {
+  gap: 5px;
+}
+
+.pl {
+  border-radius: 0;
+  border-width: 2px;
+  font-family: var(--pixel);
+  font-size: 7px;
+  background: #070d0a;
+}
+
+.pl .dot {
+  border-radius: 0;
+  width: 8px;
+  height: 8px;
+}
+
+.pl .tag {
+  font-family: var(--pixel);
+  font-size: 6px;
+}
+
+@media (max-width: 760px) {
+  .panel {
+    padding: 16px 14px;
+  }
+  .screen {
+    padding: 10px;
+  }
+  h1.title {
+    font-size: 22px;
+  }
+}
+
+/* ---------------- pixel HUD ---------------- */
+
+#hud {
+  font-family: var(--pixel);
+}
+
+.topbar {
+  border-radius: 0;
+  border: 3px solid #2f4a3a;
+  background: rgba(4, 8, 6, 0.9);
+  box-shadow: 0 0 0 2px #000, 4px 4px 0 rgba(0, 0, 0, 0.7);
+  font-size: 8px;
+  letter-spacing: 0.5px;
+  gap: 14px;
+  padding: 9px 14px;
+  backdrop-filter: none;
+}
+
+.topbar b {
+  font-size: 10px;
+}
+
+.leftpanel,
+.rightpanel {
+  border-radius: 0;
+  border: 3px solid #2f4a3a;
+  background: rgba(4, 8, 6, 0.9);
+  box-shadow: 0 0 0 2px #000, 5px 5px 0 rgba(0, 0, 0, 0.7);
+  backdrop-filter: none;
+}
+
+.leftpanel {
+  width: 245px;
+  padding: 10px 12px;
+}
+
+.rightpanel {
+  min-width: 200px;
+  padding: 10px 12px;
+}
+
+.hpbar,
+.xpbar {
+  border-radius: 0;
+  border: 2px solid #000;
+  background: #1a241f;
+  box-shadow: inset 0 0 0 2px #2f4a3a;
+  margin-bottom: 7px;
+}
+
+.hpbar {
+  height: 17px;
+}
+
+.xpbar {
+  height: 12px;
+}
+
+.hpbar > div {
+  border-radius: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--hp-color, #5cf08a) 0,
+    var(--hp-color, #5cf08a) 7px,
+    rgba(0, 0, 0, 0.28) 7px,
+    rgba(0, 0, 0, 0.28) 9px
+  );
+  transition: none;
+}
+
+.xpbar > div {
+  border-radius: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    #2fbf72 0,
+    #2fbf72 7px,
+    rgba(0, 0, 0, 0.28) 7px,
+    rgba(0, 0, 0, 0.28) 9px
+  );
+  transition: none;
+}
+
+.hpbar span,
+.xpbar span {
+  font-family: var(--pixel);
+  font-size: 6px;
+  letter-spacing: 0;
+  text-shadow: 2px 2px 0 #000;
+}
+
+.hpbar span {
+  font-size: 7px;
+}
+
+.points {
+  font-family: var(--pixel);
+  font-size: 16px;
+  letter-spacing: 0;
+  color: var(--accent-2);
+  text-shadow: 3px 3px 0 #000;
+  margin: 5px 0 6px;
+}
+
+.points small {
+  font-size: 7px;
+}
+
+.perks {
+  gap: 4px;
+}
+
+.perk {
+  border-radius: 0;
+  border: 2px solid #000;
+  font-family: var(--pixel);
+  font-size: 6px;
+}
+
+.total {
+  font-size: 7px;
+  letter-spacing: 0.5px;
+  color: var(--dim);
+}
+
+.weapon {
+  font-family: var(--pixel);
+  font-size: 8px;
+  letter-spacing: 0.5px;
+}
+
+.ammo {
+  font-family: var(--pixel);
+  font-size: 8px;
+}
+
+.ammo b {
+  font-family: var(--pixel);
+  font-size: 20px;
+  text-shadow: 3px 3px 0 #000;
+}
+
+.slot {
+  border-radius: 0;
+  border-width: 2px;
+  font-family: var(--pixel);
+  font-size: 6px;
+  padding: 4px 6px;
+}
+
+.prompt {
+  border-radius: 0;
+  border-width: 2px;
+  font-family: var(--pixel);
+  font-size: 8px;
+  padding: 9px 12px;
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.6);
+}
+
+.prompt b {
+  border-radius: 0;
+}
+
+.downed {
+  font-family: var(--pixel);
+  font-size: 14px;
+  letter-spacing: 2px;
+}
+
+.downed small {
+  font-family: var(--pixel);
+  font-size: 7px;
+  line-height: 2;
+}
+
+#minimap {
+  border-radius: 0;
+  border: 3px solid #2f4a3a;
+  box-shadow: 0 0 0 2px #000, 5px 5px 0 rgba(0, 0, 0, 0.7);
+  background: #040806;
+  image-rendering: pixelated;
+}
+
+.netinfo {
+  font-family: var(--pixel);
+  font-size: 6px;
+  width: 200px;
+  letter-spacing: 0;
+}
+
+.toast {
+  border-radius: 0;
+  border-width: 2px;
+  font-family: var(--pixel);
+  font-size: 7px;
+  line-height: 1.7;
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.7);
+}
+
+/* ---------------- pixel upgrades / game over ---------------- */
+
+.upgrade-title {
+  font-family: var(--pixel);
+  font-size: 9px;
+  letter-spacing: 2px;
+  text-shadow: 3px 3px 0 #000;
+}
+
+.card {
+  border-radius: 0;
+  border-width: 3px;
+  background: #0b1510;
+  box-shadow: 0 0 0 2px #000, 6px 6px 0 rgba(0, 0, 0, 0.7);
+}
+
+.card:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 0 0 0 2px #000, 8px 8px 0 rgba(0, 0, 0, 0.8);
+}
+
+.card .icon {
+  font-size: 24px;
+  text-shadow: 3px 3px 0 #000;
+}
+
+.card .name {
+  font-family: var(--pixel);
+  font-size: 8px;
+  line-height: 1.7;
+}
+
+.card .desc {
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.card kbd {
+  border-radius: 0;
+  font-family: var(--pixel);
+  font-size: 6px;
+}
+
+.upgrade-timer {
+  font-family: var(--pixel);
+  font-size: 7px;
+}
+
+.stat {
+  border-radius: 0;
+  border-width: 2px;
+}
+
+.stat span {
+  font-family: var(--pixel);
+  font-size: 6px;
+}
+
+.stat b {
+  font-family: var(--pixel);
+  font-size: 16px;
+  text-shadow: 3px 3px 0 #000;
+}
+
+.dead-title {
+  font-family: var(--pixel);
+  font-size: clamp(22px, 4vw, 32px);
+  letter-spacing: 2px;
+  text-shadow: 4px 4px 0 #000;
+}
+
+.dead-sub {
+  font-family: var(--pixel);
+  font-size: 7px;
+}
+
+/* bar text needs a little more vertical room in the bitmap font */
+.hpbar {
+  height: 20px;
+}
+
+.xpbar {
+  height: 14px;
+}
+
+.hpbar span {
+  font-size: 7px;
+  line-height: 1;
+  padding-bottom: 2px;
+  color: #fff;
+  text-shadow: 2px 2px 0 #000;
+}
+
+.xpbar span {
+  font-size: 6px;
+  line-height: 1;
+  padding-bottom: 2px;
+  color: #d7ffe9;
+  text-shadow: 2px 2px 0 #000;
+}
+
+/* ============================================================
+   HARDCORE MODE + VOTING UI
+   ============================================================ */
+
+.mode-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+}
+
+.mode-picker .mode-label {
+  font-family: var(--pixel);
+  font-size: 7px;
+  color: var(--dim);
+  margin-right: 4px;
+}
+
+button.mode-btn {
+  flex: 1;
+  padding: 10px 6px;
+  font-size: 7px;
+  border: 2px solid #2c4437;
+  background: #0a120e;
+  color: var(--dim);
+  box-shadow: 0 3px 0 #000;
+}
+
+button.mode-btn.active {
+  border-color: var(--good);
+  background: #163424;
+  color: #e7fff1;
+}
+
+button.mode-btn.danger.active {
+  border-color: #ff6a5a;
+  background: #4a0d09;
+  color: #fff;
+  text-shadow: 2px 2px 0 #000;
+}
+
+.mode-desc {
+  font-family: var(--pixel);
+  font-size: 6px;
+  line-height: 1.9;
+  color: var(--dim);
+  margin: 0 0 12px;
+  min-height: 22px;
+}
+
+.hardcore-tag {
+  color: #ff5a4a;
+  font-size: 8px;
+  text-shadow: 2px 2px 0 #000;
+}
+
+.mode-badge {
+  font-family: var(--pixel);
+  font-size: 7px;
+  letter-spacing: 1px;
+  color: #fff;
+  background: #7c1710;
+  border: 2px solid #ff6a5a;
+  padding: 3px 6px;
+  text-shadow: 2px 2px 0 #000;
+  box-shadow: 2px 2px 0 #000;
+}
+
+.upgrade-title {
+  font-size: 9px;
+}
+
+.card .votes {
+  font-family: var(--pixel);
+  font-size: 7px;
+  line-height: 1.6;
+  color: #ffd24a;
+  margin-top: 8px;
+  min-height: 11px;
+  text-shadow: 2px 2px 0 #000;
+}
+
+.card.vote-mode {
+  cursor: pointer;
+  border-color: #8a6b2a;
+}
+
+.card.vote-mode.voted {
+  border-color: #ffd24a;
+  box-shadow:
+    0 0 0 2px #000,
+    0 0 0 5px rgba(255, 210, 74, 0.35),
+    6px 6px 0 rgba(0, 0, 0, 0.7);
+  background: #1b1a0c;
+}
+
+.card.vote-mode.voted .name {
+  color: #ffe08a;
+}
+
+/* final HUD text sizing: readable pixel font without ballooning the panels */
+.hpbar {
+  height: 22px;
+}
+
+.xpbar {
+  height: 15px;
+}
+
+.hpbar span {
+  font-size: 9px;
+  line-height: 1;
+  padding-bottom: 1px;
+}
+
+.xpbar span {
+  font-size: 7px;
+  line-height: 1;
+  padding-bottom: 1px;
 }

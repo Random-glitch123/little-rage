@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { createTextures } from '../textures';
+import { generateAllPixelArt } from '../rendering/PixelArtAssets';
 
 export class BootScene extends Phaser.Scene {
   constructor() {
@@ -7,7 +7,9 @@ export class BootScene extends Phaser.Scene {
   }
 
   create(): void {
-    createTextures(this);
+    generateAllPixelArt(this);
     this.game.events.emit('boot-ready');
   }
 }
+
+export default BootScene;

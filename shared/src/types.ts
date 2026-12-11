@@ -58,6 +58,8 @@ export interface PlayerSnap {
   pending: UpgradeCard[] | null;
   pauseLeft: number;
   reviveProgress: number;
+  /** Which upgrade this player voted for during an active coop vote. */
+  voted: string | null;
 }
 
 export interface ZombieSnap {
@@ -78,6 +80,8 @@ export interface BulletSnap {
   x2: number;
   y2: number;
   t: number;
+  /** Weapon id, used for per-weapon tracer styling. */
+  w: string;
 }
 
 export interface PickupSnap {
@@ -99,7 +103,7 @@ export interface InteractableSnap {
 
 export type GameEvent =
   | { k: 'shot'; x: number; y: number; p: string; w: string }
-  | { k: 'hit'; x: number; y: number }
+  | { k: 'hit'; x: number; y: number; w?: string; p?: string }
   | { k: 'kill'; x: number; y: number; tier: ZombieTier; p: string; pts: number }
   | { k: 'buy'; x: number; y: number; label: string }
   | { k: 'deny'; x: number; y: number }
@@ -109,11 +113,18 @@ export type GameEvent =
   | { k: 'powerup'; x: number; y: number; type: PowerUpType }
   | { k: 'wave'; n: number }
   | { k: 'gameover' }
-  | { k: 'shop_open'; x: number; y: number; playerId: string };
+  | { k: 'shop_open'; x: number; y: number; playerId: string }
+  | { k: 'wall'; x: number; y: number; w: string; p: string }
+  | { k: 'chain'; x1: number; y1: number; x2: number; y2: number }
+  | { k: 'gravity'; x: number; y: number; radius: number }
+  | { k: 'toxic'; x: number; y: number; radius: number }
+  | { k: 'friendly'; x: number; y: number; p: string; target: string };
 
 export interface Snapshot {
   tick: number;
   mode: 'solo' | 'coop';
+  hardcore: boolean;
+  mazeSeed: number;
   phase: Phase;
   wave: number;
   waveTarget: number;
@@ -121,6 +132,10 @@ export interface Snapshot {
   zombiesLeft: number;
   interLeft: number;
   paused: boolean;
+  /** Live upgrade vote tallies, keyed by upgrade id. */
+  voteCounts: Record<string, number>;
+  voteTotal: number;
+  voteVoters: number;
   players: PlayerSnap[];
   zombies: ZombieSnap[];
   bullets: BulletSnap[];
@@ -148,7 +163,7 @@ export interface LeaderboardEntry {
 }
 
 export type ClientMsg =
-  | { t: 'create'; name: string }
+  | { t: 'create'; name: string; hardcore?: boolean }
   | { t: 'join'; code: string; name: string }
   | { t: 'leave' }
   | { t: 'ready'; ready: boolean }
@@ -156,6 +171,7 @@ export type ClientMsg =
   | { t: 'input'; d: InputState }
   | { t: 'act'; a: 'reload' | 'interact' | 'switch'; v?: number }
   | { t: 'pick'; id: string }
+  | { t: 'vote'; upgradeId: string }
   | { t: 'ping'; ts: number }
   | { t: 'leaderboard_get'; limit?: number }
   | { t: 'buy_gun'; gunId: string; slot: number; cost: number }
@@ -164,7 +180,14 @@ export type ClientMsg =
 
 export type ServerMsg =
   | { t: 'joined'; code: string; playerId: string; host: boolean }
-  | { t: 'lobby'; code: string; host: string; started: boolean; players: LobbyPlayer[] }
+  | {
+      t: 'lobby';
+      code: string;
+      host: string;
+      started: boolean;
+      hardcore: boolean;
+      players: LobbyPlayer[];
+    }
   | { t: 'error'; msg: string }
   | { t: 'started'; you: string }
   | { t: 'snap'; s: Snapshot }
