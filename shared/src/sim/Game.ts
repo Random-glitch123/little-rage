@@ -27,6 +27,8 @@ import {
   HARDCORE_FRIENDLY_FIRE,
   HARDCORE_NO_REVIVES,
   HARDCORE_SHOP_CLOSED_DURING_WAVE,
+  HARDCORE_CENTER_ARENA_SIZE,
+  MAZE_CELL_SIZE,
   UPGRADE_VOTE_TIME,
 } from '../config';
 import { DOUBLE_TAP_MULT, JUGG_HEALTH, PERK_MAP, SPEED_COLA_RELOAD_MULT } from '../perks';
@@ -56,6 +58,7 @@ import { TIERS, pickTier, waveHealthMult, waveSpeedMult, waveZombieCount } from 
 import {
   collideCircleWithWalls,
   generateHardcoreWalls,
+  getMazeWalkableGrid,
   pointInWalls,
   rayWallHit,
   type WallRect,
@@ -264,7 +267,10 @@ export class GameSim {
   private flowWalkable: Uint8Array | null = null;
   private flowDist: Int32Array | null = null;
   private flowQueue: Int32Array | null = null;
-  private flowTimer = 0;
+  private flowTimer = 0.2; // Faster rebuild for denser grid maze
+
+  // Walkable grid for spawn validation (hardcore maze)
+  private mazeWalkable: boolean[][] | null = null;
 
   // Spatial hash for boids, rebuilt every tick. Keeps AI near O(n) instead of
   // O(n^2) when late waves have hundreds of zombies alive.
@@ -280,6 +286,7 @@ export class GameSim {
     this.mazeSeed = options.seed ?? ((Math.random() * 0x7fffffff) | 0);
     if (this.hardcore) {
       this.walls = generateHardcoreWalls(this.mazeSeed);
+      this.mazeWalkable = getMazeWalkableGrid(this.mazeSeed);
       this.initFlowGrid();
       this.flowDist = new Int32Array(FLOW_CELLS);
       this.flowQueue = new Int32Array(FLOW_CELLS);
@@ -624,7 +631,7 @@ export class GameSim {
         this.flowTimer -= dt;
         if (this.flowTimer <= 0) {
           this.rebuildFlowField(targets);
-          this.flowTimer = 0.4;
+          this.flowTimer = 0.2; // Faster rebuild for denser grid maze
         }
       }
       this.rebuildZombieGrid();
@@ -1449,26 +1456,91 @@ export class GameSim {
     let x = ARENA_CX;
     let y = ARENA_CY;
     const players = Array.from(this.players.values()).filter((p) => !p.dead);
-    for (let attempt = 0; attempt < 24; attempt++) {
-      x = 60 + Math.random() * (ARENA_W - 120);
-      y = 60 + Math.random() * (ARENA_H - 120);
-      let ok = !this.hardcore || !pointInWalls(x, y, def.radius + 8, this.walls);
-      if (ok) {
-        for (const p of players) {
-          if (d2(x, y, p.x, p.y) < SPAWN_MIN_PLAYER_DIST * SPAWN_MIN_PLAYER_DIST) {
-            ok = false;
-            break;
+
+    if (this.hardcore && this.mazeWalkable) {
+      // Use walkable grid to pick spawn positions in corridors
+      const gridRows = this.mazeWalkable.length;
+      const gridCols = this.mazeWalkable[0]?.length ?? 0;
+      const plazaHalf = HARDCORE_CENTER_ARENA_SIZE / 2;
+      const offsetX = (ARENA_W - gridCols * MAZE_CELL_SIZE) / 2;
+      const offsetY = (ARENA_H - gridRows * MAZE_CELL_SIZE) / 2;
+
+      // Collect all walkable corridor cells (not plaza)
+      const corridorCells: Array<{ gx: number; gy: number }> = [];
+      for (let gy = 0; gy < gridRows; gy++) {
+        for (let gx = 0; gx < gridCols; gx++) {
+          if (this.mazeWalkable[gy][gx]) {
+            // Check if not in plaza
+            const wx = offsetX + gx * MAZE_CELL_SIZE + MAZE_CELL_SIZE / 2;
+            const wy = offsetY + gy * MAZE_CELL_SIZE + MAZE_CELL_SIZE / 2;
+            const dx = wx - ARENA_CX;
+            const dy = wy - ARENA_CY;
+            if (Math.abs(dx) > plazaHalf || Math.abs(dy) > plazaHalf) {
+              corridorCells.push({ gx, gy });
+            }
           }
         }
       }
-      if (ok) break;
-      if (attempt === 23) {
-        // Fallback: a ring around the plaza. Collision will nudge the zombie
-        // out of any wall it lands on.
-        const a = Math.random() * Math.PI * 2;
-        const r = SPAWN_MIN_PLAYER_DIST + 120;
-        x = clamp(ARENA_CX + Math.cos(a) * r, 60, ARENA_W - 60);
-        y = clamp(ARENA_CY + Math.sin(a) * r, 60, ARENA_H - 60);
+
+      // Try to spawn in a corridor cell
+      let ok = false;
+      for (let attempt = 0; attempt < 48 && corridorCells.length > 0; attempt++) {
+        const cell = corridorCells[Math.floor(Math.random() * corridorCells.length)];
+        x = offsetX + cell.gx * MAZE_CELL_SIZE + MAZE_CELL_SIZE / 2;
+        y = offsetY + cell.gy * MAZE_CELL_SIZE + MAZE_CELL_SIZE / 2;
+
+        ok = !pointInWalls(x, y, def.radius + 8, this.walls);
+        if (ok) {
+          for (const p of players) {
+            if (d2(x, y, p.x, p.y) < SPAWN_MIN_PLAYER_DIST * SPAWN_MIN_PLAYER_DIST) {
+              ok = false;
+              break;
+            }
+          }
+        }
+        if (ok) break;
+      }
+
+      if (!ok) {
+        // Fallback to random with wall check
+        for (let attempt = 0; attempt < 24; attempt++) {
+          x = 60 + Math.random() * (ARENA_W - 120);
+          y = 60 + Math.random() * (ARENA_H - 120);
+          ok = !pointInWalls(x, y, def.radius + 8, this.walls);
+          if (ok) {
+            for (const p of players) {
+              if (d2(x, y, p.x, p.y) < SPAWN_MIN_PLAYER_DIST * SPAWN_MIN_PLAYER_DIST) {
+                ok = false;
+                break;
+              }
+            }
+          }
+          if (ok) break;
+        }
+      }
+    } else {
+      // Normal mode or no walkable grid
+      for (let attempt = 0; attempt < 24; attempt++) {
+        x = 60 + Math.random() * (ARENA_W - 120);
+        y = 60 + Math.random() * (ARENA_H - 120);
+        let ok = !this.hardcore || !pointInWalls(x, y, def.radius + 8, this.walls);
+        if (ok) {
+          for (const p of players) {
+            if (d2(x, y, p.x, p.y) < SPAWN_MIN_PLAYER_DIST * SPAWN_MIN_PLAYER_DIST) {
+              ok = false;
+              break;
+            }
+          }
+        }
+        if (ok) break;
+        if (attempt === 23) {
+          // Fallback: a ring around the plaza. Collision will nudge the zombie
+          // out of any wall it lands on.
+          const a = Math.random() * Math.PI * 2;
+          const r = SPAWN_MIN_PLAYER_DIST + 120;
+          x = clamp(ARENA_CX + Math.cos(a) * r, 60, ARENA_W - 60);
+          y = clamp(ARENA_CY + Math.sin(a) * r, 60, ARENA_H - 60);
+        }
       }
     }
 

@@ -52,6 +52,10 @@ export const HARDCORE_CENTER_ARENA_SIZE = 500;
 // Upgrade voting
 export const UPGRADE_VOTE_TIME = 5.0; // 5 seconds to vote
 
+// Maze generation (hardcore)
+export const MAZE_CELL_SIZE = 64;
+export const MAZE_LOOP_FACTOR = 0.10; // 10% of walls removed for loops/shortcuts
+
 export function xpForLevel(level: number): number {
   return Math.round(XP_BASE * Math.pow(XP_GROWTH, level - 1));
 }

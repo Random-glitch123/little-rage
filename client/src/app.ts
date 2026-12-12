@@ -100,6 +100,8 @@ export class App {
         `[little-rage] renderer=${renderer === Phaser.WEBGL ? 'WebGL' : 'Canvas'} ` +
           `canvas=${this.game.canvas.width}x${this.game.canvas.height}`,
       );
+      // Expose for CDP testing
+      (globalThis as unknown as Record<string, unknown>).__app = this;
     });
   }
 
