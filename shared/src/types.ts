@@ -3,6 +3,7 @@ export type SimMode = 'solo' | 'coop';
 export type Phase = 'prep' | 'active' | 'intermission' | 'gameover';
 export type ZombieTier = 'normal' | 'fast' | 'baby' | 'mutated' | 'radioactive';
 export type TechBranch = 'manual' | 'automatic' | 'workshop' | 'player' | 'utility';
+export type PickupType = 'tech' | 'scrap' | 'ammo' | 'medkit';
 export type ProjectileKind = 'bullet' | 'flame' | 'arc';
 export type TurretType =
   | 'manual'
@@ -14,7 +15,7 @@ export type TurretType =
   | 'auto_fire'
   | 'auto_arc';
 
-export type TileKind = 0 | 1 | 2 | 3 | 4; // rock, cave, ruins, depths, workshop
+export type TileKind = 0 | 1 | 2 | 3 | 4; // dense forest, glade, trail, deep moss, workshop yard
 
 export interface InputState {
   moveX: number;
@@ -85,7 +86,7 @@ export interface PickupSnap {
   id: number;
   x: number;
   y: number;
-  type: 'tech';
+  type: PickupType;
   ttl: number;
 }
 
@@ -133,7 +134,7 @@ export type GameEvent =
   | { k: 'build'; x: number; y: number; type: TurretType }
   | { k: 'repair'; x: number; y: number }
   | { k: 'workshop_hit'; hp: number }
-  | { k: 'pickup'; x: number; y: number }
+  | { k: 'pickup'; x: number; y: number; kind?: PickupType; amount?: number }
   | { k: 'tech_unlocked'; node: string }
   | { k: 'strength'; percent: number; mult: number }
   | { k: 'wave_start'; wave: number; total: number }

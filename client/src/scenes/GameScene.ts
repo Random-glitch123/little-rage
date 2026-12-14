@@ -20,7 +20,7 @@ import type { App } from '../app';
 import type { Sampled } from '../view';
 import { buildDungeonTexture } from '../render/DungeonRenderer';
 import {
-  PICKUP_KEY,
+  pickupKey,
   SHADOW_KEY,
   WORKSHOP_KEY,
   ensurePixelArt,
@@ -371,12 +371,13 @@ export class GameScene extends Phaser.Scene {
       seen.add(p.id);
       let sprite = this.pickups.get(p.id);
       if (!sprite) {
-        sprite = this.add.image(p.x, p.y, PICKUP_KEY).setDepth(7);
+        sprite = this.add.image(p.x, p.y, pickupKey(p.type)).setDepth(7);
+        sprite.setScale(0.9);
         this.pickups.set(p.id, sprite);
       }
       sprite.setPosition(p.x, p.y + Math.sin(time / 260 + p.id) * 4);
-      sprite.setRotation(time / 900);
-      sprite.setAlpha(p.ttl < 5 ? 0.4 + Math.sin(time / 80) * 0.3 : 1);
+      sprite.setRotation(p.type === 'tech' ? time / 900 : Math.sin(time / 400 + p.id) * 0.12);
+      sprite.setAlpha(p.ttl < 8 ? 0.45 + Math.sin(time / 90) * 0.35 : 1);
     }
     for (const [id, sprite] of Array.from(this.pickups.entries())) {
       if (seen.has(id)) continue;
@@ -516,7 +517,7 @@ export class GameScene extends Phaser.Scene {
 
   // -------------------------------------------------------------- darkness
 
-  private drawDarkness(sample: Sampled, _time: number): void {
+  private drawDarkness(sample: Sampled, time: number): void {
     const canvas = this.dark;
     const ctx = this.dctx;
     if (!canvas || !ctx) return;
@@ -612,6 +613,20 @@ export class GameScene extends Phaser.Scene {
         TURRET_LAMP_RADIUS * zoom,
         0.96,
       );
+    }
+
+    // Supply caches give off a faint pulse so they can be spotted in the dark.
+    for (const pu of sample.pickups) {
+      let nearest = Infinity;
+      for (const p of sample.players) {
+        if (p.dead) continue;
+        const d = Math.hypot(p.x - pu.x, p.y - pu.y);
+        if (d < nearest) nearest = d;
+      }
+      if (nearest > 1050) continue;
+      const fade = Math.max(0.35, 1 - Math.max(0, nearest - 420) / 630);
+      const pulse = 0.86 + Math.sin(time / 240 + pu.id) * 0.14;
+      cutRadial(sx(pu.x), sy(pu.y), 52 * zoom * pulse, 0.78 * fade);
     }
 
     // muzzle / explosion flashes

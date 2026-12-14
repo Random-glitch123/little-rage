@@ -61,6 +61,16 @@ export const START_TECH_POINTS = 2;
 export const TECH_DROP_CHANCE = 0.05;
 export const TECH_DROP_CHANCE_SCAVENGER = 0.1;
 
+/** World loot caches give players a reason to leave the workshop. */
+export const LOOT_MAX = 16;
+export const LOOT_INITIAL = 11;
+export const LOOT_SPAWN_INTERVAL = 14;
+export const LOOT_TTL = 150;
+export const LOOT_MIN_WORKSHOP_DIST = 620;
+export const LOOT_PICKUP_RADIUS = 44;
+export const LOOT_SCRAP_AMOUNT = 180;
+export const LOOT_MEDKIT_AMOUNT = 60;
+
 export const REPAIR_COST = 500;
 export const REPAIR_AMOUNT = 500;
 export const FIX_KIT_COST = 650;

@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import type { TurretType, ZombieTier } from '../../../shared/src/index';
+import type { PickupType, TurretType, ZombieTier } from '../../../shared/src/index';
 
 export interface TierPalette {
   skin: string;
@@ -443,126 +443,305 @@ function drawTurret(ctx: Ctx, type: TurretType): void {
 
 function drawWorkshop(ctx: Ctx, size: number): void {
   const c = size / 2;
-  const R = size / 2 - 6;
 
-  // glow halo
-  for (let i = 4; i >= 1; i--) {
-    circle(ctx, c, c, 26 + i * 5, `rgba(255, 70, 50, ${0.035 + i * 0.008})`);
+  // Warm halo leaking out of the windows and lanterns.
+  for (let i = 6; i >= 1; i--) {
+    circle(ctx, c, c + 4, 40 + i * 8, `rgba(255, 88, 52, ${0.018 + i * 0.006})`);
   }
 
-  // octagonal platform
-  ctx.fillStyle = '#23262b';
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = Math.abs(x + 0.5 - c);
-      const dy = Math.abs(y + 0.5 - c);
-      if (dx + dy <= R * 1.28 && dx <= R && dy <= R) ctx.fillRect(x, y, 1, 1);
+  // Trodden yard and ground shadow.
+  ellipse(ctx, c, 128, 92, 52, 'rgba(20, 14, 10, 0.55)');
+  ellipse(ctx, c, 126, 82, 46, '#332a20');
+  ellipse(ctx, c, 124, 70, 38, '#3b3024');
+  for (let i = 0; i < 26; i++) {
+    const a = i * 2.4;
+    const rr = 20 + ((i * 37) % 48);
+    px(ctx, c + Math.cos(a) * rr, 124 + Math.sin(a) * rr * 0.55, i % 3 === 0 ? '#4a3d2c' : '#292219');
+  }
+
+  // Stone path from the porch toward the forest.
+  for (let i = 0; i < 5; i++) {
+    const yy = 158 + i * 9;
+    const xx = c - 11 + (i % 2 === 0 ? 0 : 3);
+    r(ctx, xx, yy, 22 - (i % 2) * 4, 6, '#3b3830');
+    r(ctx, xx + 1, yy, 20 - (i % 2) * 4, 1, '#4d493e');
+    px(ctx, xx + 3, yy + 3, '#2a2721');
+    px(ctx, xx + 14, yy + 4, '#2a2721');
+  }
+
+  // Fence runs flanking the yard.
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 4; i++) {
+      const bx = c + side * (64 + i * 11);
+      const by = 126 + i * 5;
+      r(ctx, bx - 2, by, 4, 22, '#3a2a1a');
+      r(ctx, bx - 2, by, 4, 3, '#5d4227');
+      px(ctx, bx, by + 5, '#2a1d11');
     }
-  }
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = Math.abs(x + 0.5 - c);
-      const dy = Math.abs(y + 0.5 - c);
-      if (dx + dy <= R * 1.12 && dx <= R * 0.92 && dy <= R * 0.92) ctx.fillRect(x, y, 1, 1);
-    }
+    thickLine(ctx, c + side * 62, 136, c + side * 100, 152, 2, '#4a3420');
+    thickLine(ctx, c + side * 62, 144, c + side * 100, 160, 2, '#2f2215');
   }
 
-  // metal plating
-  ctx.fillStyle = '#2d3137';
-  ctx.beginPath();
-  ctx.arc(c, c, R * 0.84, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#363b42';
-  ctx.beginPath();
-  ctx.arc(c, c, R * 0.7, 0, Math.PI * 2);
-  ctx.fill();
+  // ---------------------------------------------------------------- house
+  // Eaves shadow.
+  r(ctx, c - 64, 96, 128, 10, 'rgba(0, 0, 0, 0.5)');
 
-  // radial plates + bolts
-  for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * Math.PI * 2;
-    const x0 = c + Math.cos(a) * R * 0.36;
-    const y0 = c + Math.sin(a) * R * 0.36;
-    const x1 = c + Math.cos(a) * R * 0.82;
-    const y1 = c + Math.sin(a) * R * 0.82;
-    thickLine(ctx, x0, y0, x1, y1, 2, '#262a2f');
-    px(ctx, c + Math.cos(a) * R * 0.78, c + Math.sin(a) * R * 0.78, '#5b626b');
+  // Front wall / timber framing.
+  r(ctx, c - 56, 92, 112, 46, '#3b2818');
+  for (let x = c - 54; x < c + 54; x += 8) {
+    r(ctx, x, 94, 6, 42, (x >> 3) % 2 === 0 ? '#4b3320' : '#452e1d');
+    r(ctx, x, 94, 1, 42, '#5c4128');
+    px(ctx, x + 3, 118, '#2a1c11');
+  }
+  r(ctx, c - 56, 92, 112, 5, '#241710');
+  r(ctx, c - 56, 132, 112, 6, '#241710');
+  r(ctx, c - 56, 92, 7, 46, '#241710');
+  r(ctx, c + 49, 92, 7, 46, '#241710');
+  r(ctx, c - 2, 92, 4, 46, '#2b1b11');
+
+  // Windows with warm light and cross bars.
+  for (const wx of [c - 40, c + 24]) {
+    r(ctx, wx - 2, 105, 20, 18, '#1c110b');
+    r(ctx, wx, 107, 16, 14, '#ffb45e');
+    r(ctx, wx, 107, 16, 3, '#ffd695');
+    r(ctx, wx + 7, 107, 2, 14, '#3a2414');
+    r(ctx, wx, 113, 16, 2, '#3a2414');
+    px(ctx, wx + 2, 108, '#fff0c4');
+    px(ctx, wx + 12, 118, '#e08a3c');
+    // flower box
+    r(ctx, wx - 1, 122, 18, 4, '#3a2616');
+    px(ctx, wx + 2, 121, '#a8433a');
+    px(ctx, wx + 8, 121, '#c25a44');
+    px(ctx, wx + 13, 121, '#8f3630');
   }
 
-  // hazard stripe ring
-  for (let i = 0; i < 28; i++) {
-    const a = (i / 28) * Math.PI * 2;
-    const rr = R * 0.76;
-    px(
-      ctx,
-      c + Math.cos(a) * rr,
-      c + Math.sin(a) * rr,
-      i % 2 === 0 ? '#c49a24' : '#2b2b2b',
-    );
+  // Door, frame, warm interior and porch steps.
+  r(ctx, c - 13, 102, 26, 38, '#1b100a');
+  r(ctx, c - 11, 104, 22, 36, '#5b3a22');
+  r(ctx, c - 11, 104, 22, 4, '#6f4a2b');
+  r(ctx, c - 11, 104, 2, 36, '#7a5231');
+  r(ctx, c + 7, 104, 4, 36, '#3f2917');
+  r(ctx, c - 7, 106, 12, 11, '#ffc06a');
+  r(ctx, c - 7, 106, 12, 3, '#ffe0a3');
+  r(ctx, c - 1, 106, 1, 11, '#5a3a22');
+  px(ctx, c + 5, 126, '#e0b45c');
+  // Sign above the door with crossed tools.
+  r(ctx, c - 20, 94, 40, 8, '#241710');
+  r(ctx, c - 18, 95, 36, 6, '#6b4a2c');
+  r(ctx, c - 17, 96, 34, 1, '#8a6339');
+  thickLine(ctx, c - 8, 100, c + 8, 96, 1, '#d8c6a0');
+  thickLine(ctx, c + 8, 100, c - 8, 96, 1, '#d8c6a0');
+  r(ctx, c - 10, 95, 5, 3, '#a8433a');
+  r(ctx, c + 5, 95, 5, 3, '#a8433a');
+  // Porch planks and posts.
+  r(ctx, c - 22, 138, 44, 8, '#4a3320');
+  for (let x = c - 22; x < c + 22; x += 7) r(ctx, x, 138, 1, 8, '#2e2013');
+  r(ctx, c - 23, 136, 4, 16, '#241710');
+  r(ctx, c + 19, 136, 4, 16, '#241710');
+  r(ctx, c - 16, 146, 32, 5, '#3b3830');
+  r(ctx, c - 13, 151, 26, 4, '#302d26');
+  px(ctx, c - 12, 146, '#575349');
+  px(ctx, c + 11, 149, '#575349');
+
+  // ---------------------------------------------------------------- roof
+  r(ctx, c - 62, 38, 124, 58, '#241710');
+  // Upper slope.
+  r(ctx, c - 58, 40, 116, 27, '#5b3b25');
+  for (let x = c - 56; x < c + 56; x += 9) {
+    r(ctx, x, 41, 1, 25, '#4a2f1c');
+    r(ctx, x + 1, 41, 7, 1, '#6e4a2d');
+  }
+  // Lower slope.
+  r(ctx, c - 58, 69, 116, 24, '#4a2e1b');
+  for (let x = c - 56; x < c + 56; x += 9) {
+    r(ctx, x, 70, 1, 22, '#3b2415');
+    r(ctx, x + 1, 70, 7, 1, '#5c3d24');
+  }
+  // Ridge cap and eaves.
+  r(ctx, c - 60, 65, 120, 5, '#7a5232');
+  r(ctx, c - 60, 65, 120, 1, '#936741');
+  r(ctx, c - 62, 92, 124, 4, '#1d120c');
+  r(ctx, c - 60, 39, 120, 2, '#7d5836');
+  // Moss and weathering on the roof.
+  for (let i = 0; i < 10; i++) {
+    const mx = c - 54 + ((i * 23) % 108);
+    const my = 43 + ((i * 17) % 46);
+    r(ctx, mx, my, 3 + (i % 3), 1, '#2d4026');
+    px(ctx, mx + 1, my + 1, '#3b5230');
+  }
+  // Skylight.
+  r(ctx, c - 12, 48, 24, 14, '#241710');
+  r(ctx, c - 10, 50, 20, 10, '#ffc774');
+  r(ctx, c - 10, 50, 20, 2, '#ffe4ae');
+  r(ctx, c - 1, 50, 2, 10, '#4a2f1c');
+
+  // Chimney + smoke.
+  r(ctx, c + 28, 24, 18, 26, '#3a3a36');
+  for (let i = 0; i < 4; i++) {
+    r(ctx, c + 28, 26 + i * 6, 18, 1, '#2a2a27');
+    px(ctx, c + 31 + (i % 2) * 7, 29 + i * 6, '#565650');
+  }
+  r(ctx, c + 26, 21, 22, 5, '#232320');
+  r(ctx, c + 27, 22, 20, 2, '#4d4d47');
+  circle(ctx, c + 37, 16, 4, 'rgba(120, 128, 122, 0.22)');
+  circle(ctx, c + 41, 10, 5, 'rgba(120, 128, 122, 0.16)');
+  circle(ctx, c + 36, 5, 4, 'rgba(120, 128, 122, 0.12)');
+
+  // ------------------------------------------------------------- lean-to
+  r(ctx, c + 54, 102, 40, 4, '#241710');
+  for (let i = 0; i < 5; i++) {
+    r(ctx, c + 54 + i * 2, 102 + i, 40 - i * 2, 4, i % 2 === 0 ? '#4a2e1b' : '#553722');
+  }
+  r(ctx, c + 55, 106, 38, 34, '#33251a');
+  r(ctx, c + 56, 108, 36, 3, '#241710');
+  // Workbench, vice and tools.
+  r(ctx, c + 58, 120, 32, 8, '#5a3d24');
+  r(ctx, c + 58, 120, 32, 2, '#74522f');
+  r(ctx, c + 60, 128, 3, 12, '#3a2818');
+  r(ctx, c + 85, 128, 3, 12, '#3a2818');
+  r(ctx, c + 63, 114, 9, 4, '#8a8f88');
+  r(ctx, c + 64, 113, 2, 6, '#5d625c');
+  thickLine(ctx, c + 78, 110, c + 78, 120, 2, '#6a4a2b');
+  r(ctx, c + 76, 108, 5, 4, '#9aa098');
+  // Anvil.
+  r(ctx, c + 72, 138, 16, 5, '#2a2a28');
+  r(ctx, c + 75, 133, 10, 5, '#3d3d39');
+  r(ctx, c + 71, 132, 18, 2, '#55554e');
+  r(ctx, c + 77, 143, 6, 4, '#232320');
+
+  // ---------------------------------------------------------------- props
+  // Log pile, left of the house.
+  for (let i = 0; i < 3; i++) {
+    r(ctx, c - 88, 142 + i * 6, 26, 5, '#3a2818');
+    r(ctx, c - 88, 142 + i * 6, 26, 1, '#5d4227');
+    circle(ctx, c - 86, 144 + i * 6, 2, '#6e4a2d');
+    circle(ctx, c - 86, 144 + i * 6, 1, '#3a2818');
+  }
+  // Crate stack, right of the path.
+  for (let i = 0; i < 2; i++) {
+    r(ctx, c + 66 + i * 12, 156 - i * 8, 16, 14, '#5a3d24');
+    r(ctx, c + 66 + i * 12, 156 - i * 8, 16, 2, '#74522f');
+    r(ctx, c + 73 + i * 12, 156 - i * 8, 2, 14, '#3a2818');
+    r(ctx, c + 66 + i * 12, 162 - i * 8, 16, 2, '#3a2818');
+  }
+  // Barrel.
+  ellipse(ctx, c - 78, 162, 8, 10, '#4a2e1b');
+  ellipse(ctx, c - 78, 162, 7, 9, '#5d3d24');
+  r(ctx, c - 86, 158, 16, 2, '#2f2a22');
+  r(ctx, c - 86, 166, 16, 2, '#2f2a22');
+  // Chopping block + axe.
+  ellipse(ctx, c + 42, 172, 9, 6, '#3a2818');
+  ellipse(ctx, c + 42, 170, 8, 5, '#5d4227');
+  thickLine(ctx, c + 44, 158, c + 40, 169, 2, '#6a4a2b');
+  r(ctx, c + 43, 156, 7, 4, '#9aa098');
+
+  // Hanging lanterns either side of the door.
+  for (const lx of [c - 18, c + 18]) {
+    r(ctx, lx, 104, 1, 7, '#1b120c');
+    r(ctx, lx - 2, 110, 5, 6, '#241710');
+    r(ctx, lx - 1, 111, 3, 4, '#ffc46e');
+    px(ctx, lx, 112, '#fff0b8');
+    circle(ctx, lx, 113, 8, 'rgba(255, 150, 70, 0.10)');
   }
 
-  // corner pylons
-  for (const a of [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75]) {
-    const x = c + Math.cos(a) * R * 0.86;
-    const y = c + Math.sin(a) * R * 0.86;
-    r(ctx, x - 6, y - 6, 12, 12, '#1a1d21');
-    r(ctx, x - 4, y - 4, 8, 8, '#4a5058');
-    r(ctx, x - 2, y - 2, 4, 4, '#ff4b3e');
-    px(ctx, x, y, '#ffd0a8');
-  }
-
-  // generator housing
-  circle(ctx, c, c, 24, '#181b1f');
-  circle(ctx, c, c, 21, '#3a3f46');
-  circle(ctx, c, c, 17, '#22262b');
-  // fins
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2;
-    const x = c + Math.cos(a) * 15;
-    const y = c + Math.sin(a) * 15;
-    r(ctx, x - 2, y - 2, 4, 4, i % 2 === 0 ? '#4a5058' : '#2b2f34');
-  }
-  // core glow
-  for (let i = 5; i >= 1; i--) circle(ctx, c, c, 8 + i * 2, `rgba(255, 70, 45, ${0.04 + i * 0.012})`);
-  circle(ctx, c, c, 11, '#5e1712');
-  circle(ctx, c, c, 9, '#b32a1f');
-  circle(ctx, c, c, 6, '#ff4b32');
-  circle(ctx, c, c, 3, '#ffc08a');
-  px(ctx, c - 1, c - 3, '#fff1d0');
-  px(ctx, c + 1, c - 2, '#fff1d0');
-
-  // pipes to the edge
-  for (const a of [0.2, Math.PI + 0.9, Math.PI * 1.4]) {
-    const x0 = c + Math.cos(a) * 20;
-    const y0 = c + Math.sin(a) * 20;
-    const x1 = c + Math.cos(a) * (R * 0.9);
-    const y1 = c + Math.sin(a) * (R * 0.9);
-    thickLine(ctx, x0, y0, x1, y1, 5, '#15181b');
-    thickLine(ctx, x0, y0, x1, y1, 3, '#4c3a2a');
-    r(ctx, x1 - 3, y1 - 3, 6, 6, '#30251c');
-  }
+  // Warm glow wash over windows, door and skylight.
+  ctx.globalCompositeOperation = 'lighter';
+  const glow = (gx: number, gy: number, gr: number, a: number): void => {
+    const grad = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
+    grad.addColorStop(0, `rgba(255, 170, 90, ${a})`);
+    grad.addColorStop(1, 'rgba(255, 120, 60, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  glow(c, 112, 28, 0.2);
+  glow(c - 32, 114, 18, 0.14);
+  glow(c + 32, 114, 18, 0.14);
+  glow(c, 55, 18, 0.12);
+  glow(c + 37, 14, 18, 0.08);
+  ctx.globalCompositeOperation = 'source-over';
 }
 
 // ---------------------------------------------------------------- misc art
 
-function drawPickup(ctx: Ctx, size: number): void {
+function drawPickup(ctx: Ctx, size: number, type: PickupType): void {
   const c = size / 2;
-  for (let i = 4; i >= 1; i--) circle(ctx, c, c, 4 + i * 2, `rgba(255, 90, 190, ${0.04 + i * 0.01})`);
-  // gear / tech chip
-  ctx.fillStyle = '#7a2a4a';
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2;
-    const x = c + Math.cos(a) * 7;
-    const y = c + Math.sin(a) * 7;
-    r(ctx, x - 1, y - 1, 3, 3, '#a83a68');
+  const tint =
+    type === 'tech'
+      ? '255, 90, 190'
+      : type === 'scrap'
+        ? '255, 178, 70'
+        : type === 'ammo'
+          ? '150, 210, 120'
+          : '255, 110, 90';
+  for (let i = 4; i >= 1; i--) {
+    circle(ctx, c, c, 4 + i * 2, `rgba(${tint}, ${0.035 + i * 0.012})`);
   }
-  circle(ctx, c, c, 7, '#4a1730');
-  circle(ctx, c, c, 5, '#ff7fd0');
-  circle(ctx, c, c, 3, '#ffd0ea');
-  px(ctx, c, c - 1, '#ffffff');
-  // sparkle
-  px(ctx, c + 6, c - 6, '#eaffff');
-  px(ctx, c + 7, c - 7, '#9fe9ff');
-  px(ctx, c - 7, c + 5, '#9fe9ff');
+
+  if (type === 'tech') {
+    // Gear / tech chip.
+    ctx.fillStyle = '#7a2a4a';
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const x = c + Math.cos(a) * 7;
+      const y = c + Math.sin(a) * 7;
+      r(ctx, x - 1, y - 1, 3, 3, '#a83a68');
+    }
+    circle(ctx, c, c, 7, '#4a1730');
+    circle(ctx, c, c, 5, '#ff7fd0');
+    circle(ctx, c, c, 3, '#ffd0ea');
+    px(ctx, c, c - 1, '#ffffff');
+    px(ctx, c + 6, c - 6, '#eaffff');
+    px(ctx, c + 7, c - 7, '#9fe9ff');
+    px(ctx, c - 7, c + 5, '#9fe9ff');
+    return;
+  }
+
+  if (type === 'scrap') {
+    // Stack of brass plates, gears and bolts.
+    r(ctx, c - 8, c + 3, 16, 5, '#3a2a12');
+    r(ctx, c - 7, c + 2, 14, 4, '#8a5f22');
+    r(ctx, c - 7, c + 2, 14, 1, '#c9923a');
+    r(ctx, c - 9, c - 4, 12, 6, '#4a3514');
+    r(ctx, c - 8, c - 5, 10, 5, '#b07a2c');
+    r(ctx, c - 8, c - 5, 10, 1, '#e0b45c');
+    circle(ctx, c + 5, c - 5, 5, '#4a3514');
+    circle(ctx, c + 5, c - 5, 4, '#c9923a');
+    circle(ctx, c + 5, c - 5, 2, '#4a3514');
+    px(ctx, c + 5, c - 5, '#ffe0a0');
+    px(ctx, c - 3, c + 4, '#e0b45c');
+    px(ctx, c + 2, c + 4, '#ffe0a0');
+    return;
+  }
+
+  if (type === 'ammo') {
+    // Olive ammo crate with brass rounds.
+    r(ctx, c - 9, c - 6, 18, 13, '#2a301a');
+    r(ctx, c - 8, c - 7, 16, 13, '#3f4a26');
+    r(ctx, c - 8, c - 7, 16, 2, '#5a6834');
+    r(ctx, c - 8, c + 4, 16, 2, '#232a16');
+    r(ctx, c - 1, c - 7, 2, 13, '#232a16');
+    r(ctx, c - 6, c - 9, 3, 6, '#c9a24a');
+    r(ctx, c - 2, c - 10, 3, 7, '#e0bb5c');
+    r(ctx, c + 2, c - 9, 3, 6, '#c9a24a');
+    px(ctx, c - 6, c - 9, '#ffe08a');
+    px(ctx, c + 2, c - 9, '#ffe08a');
+    px(ctx, c - 5, c - 2, '#a8c86a');
+    px(ctx, c + 4, c - 2, '#a8c86a');
+    return;
+  }
+
+  // Medkit.
+  r(ctx, c - 9, c - 7, 18, 15, '#2a1a18');
+  r(ctx, c - 8, c - 8, 16, 15, '#e7ddc8');
+  r(ctx, c - 8, c - 8, 16, 2, '#fff6e2');
+  r(ctx, c - 8, c + 5, 16, 2, '#b8ab92');
+  r(ctx, c - 2, c - 6, 4, 11, '#b82f2f');
+  r(ctx, c - 6, c - 2, 12, 4, '#b82f2f');
+  px(ctx, c - 1, c - 5, '#e85a4a');
+  px(ctx, c - 5, c - 1, '#e85a4a');
+  r(ctx, c - 2, c - 10, 4, 2, '#b8ab92');
 }
 
 function drawSplat(ctx: Ctx, size: number): void {
@@ -607,7 +786,10 @@ export function turretKey(type: TurretType): string {
   return `turret_${type}`;
 }
 
-export const PICKUP_KEY = 'pickup_tech';
+export function pickupKey(type: PickupType): string {
+  return `pickup_${type}`;
+}
+
 export const SPLAT_KEY = 'blood_splat';
 export const SHADOW_KEY = 'entity_shadow';
 export const WORKSHOP_KEY = 'workshop_core';
@@ -645,8 +827,11 @@ export function ensurePixelArt(scene: Phaser.Scene): void {
     makeCanvas(scene, turretKey(type), 40, 40, (ctx) => drawTurret(ctx, type));
   }
 
-  makeCanvas(scene, WORKSHOP_KEY, 176, 176, (ctx) => drawWorkshop(ctx, 176));
-  makeCanvas(scene, PICKUP_KEY, 28, 28, (ctx) => drawPickup(ctx, 28));
+  makeCanvas(scene, WORKSHOP_KEY, 208, 208, (ctx) => drawWorkshop(ctx, 208));
+  const pickupTypes: PickupType[] = ['tech', 'scrap', 'ammo', 'medkit'];
+  for (const type of pickupTypes) {
+    makeCanvas(scene, pickupKey(type), 32, 32, (ctx) => drawPickup(ctx, 32, type));
+  }
   makeCanvas(scene, SPLAT_KEY, 32, 32, (ctx) => drawSplat(ctx, 32));
   makeCanvas(scene, SHADOW_KEY, 32, 16, (ctx) => drawShadow(ctx, 32, 16));
 }

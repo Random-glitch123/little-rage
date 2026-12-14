@@ -395,7 +395,8 @@ export class UI {
           </section>
         </div>
         <div class="menu-controls">
-          WASD MOVE · MOUSE AIM · LMB FIRE · R REPAIR · E OPERATE · B BUILD · T TECH TREE · ENTER CHAT
+          WASD MOVE · MOUSE AIM · LMB FIRE · R REPAIR · E OPERATE · B BUILD · T TECH TREE (AT WORKSHOP) · ENTER CHAT
+          <br />SUPPLY CACHES ARE SCATTERED THROUGH THE FOREST — SCRAP · TECH · AMMO · MEDKITS
           <br />FRIENDLY FIRE IS ALWAYS ON · MATCH-ONLY PROGRESSION · MAX 6 SURVIVORS
         </div>
       </div>`;

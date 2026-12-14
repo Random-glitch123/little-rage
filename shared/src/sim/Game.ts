@@ -37,6 +37,14 @@ import {
   WORKSHOP_UPGRADE_COST,
   TECH_DROP_CHANCE,
   TECH_DROP_CHANCE_SCAVENGER,
+  LOOT_MAX,
+  LOOT_INITIAL,
+  LOOT_SPAWN_INTERVAL,
+  LOOT_TTL,
+  LOOT_MIN_WORKSHOP_DIST,
+  LOOT_PICKUP_RADIUS,
+  LOOT_SCRAP_AMOUNT,
+  LOOT_MEDKIT_AMOUNT,
 } from '../config';
 import {
   circleClearOfWalls,
@@ -73,6 +81,7 @@ import type {
   InputState,
   Phase,
   PickupSnap,
+  PickupType,
   PlayerSnap,
   SimMode,
   Snapshot,
@@ -140,10 +149,11 @@ interface Turret {
   firing: boolean;
 }
 
-interface TechPickup {
+interface WorldPickup {
   id: number;
   x: number;
   y: number;
+  type: PickupType;
   ttl: number;
 }
 
@@ -215,7 +225,7 @@ export class GameSim {
   players = new Map<string, SimPlayer>();
   zombies = new Map<number, Zombie>();
   turrets = new Map<number, Turret>();
-  pickups: TechPickup[] = [];
+  pickups: WorldPickup[] = [];
   events: GameEvent[] = [];
 
   workshop: { x: number; y: number; hp: number; maxHp: number; level: number };
@@ -224,6 +234,7 @@ export class GameSim {
   private zid = 1;
   private tid = 1;
   private pickupId = 1;
+  private lootTimer = LOOT_SPAWN_INTERVAL * 0.45;
 
   private walkable = new Uint8Array(FLOW_CELLS);
   private flowWorkshop = new Int32Array(FLOW_CELLS);
@@ -263,6 +274,8 @@ export class GameSim {
     this.rebuildFlow([], this.flowWorkshop);
     for (const p of roster) this.addPlayer(p.id, p.name);
     this.rebuildFlow(this.alivePlayers(), this.flowPlayers);
+
+    for (let i = 0; i < LOOT_INITIAL; i++) this.spawnLoot();
   }
 
   // ---------------------------------------------------------------- setup
@@ -607,6 +620,7 @@ export class GameSim {
     this.updateTurrets(dt);
     this.updateZombies(dt);
     this.decayPickups(dt);
+    this.updateLoot(dt);
 
     if (this.workshop.hp <= 0) {
       this.workshop.hp = 0;
@@ -1183,8 +1197,14 @@ export class GameSim {
       pts: def.scrap,
     });
     if (Math.random() < this.techDropChance()) {
-      this.pickups.push({ id: this.pickupId++, x: z.x, y: z.y, ttl: 30 });
-      if (this.pickups.length > 30) this.pickups.shift();
+      this.pickups.push({
+        id: this.pickupId++,
+        x: z.x,
+        y: z.y,
+        type: 'tech',
+        ttl: 45,
+      });
+      if (this.pickups.length > LOOT_MAX + 8) this.pickups.shift();
     }
   }
 
@@ -1193,15 +1213,84 @@ export class GameSim {
       pu.ttl -= dt;
       for (const p of this.players.values()) {
         if (p.dead) continue;
-        if (d2(p.x, p.y, pu.x, pu.y) < 44 * 44) {
-          this.tech.points += 1;
-          pu.ttl = -1;
-          this.events.push({ k: 'pickup', x: pu.x, y: pu.y });
-          break;
-        }
+        if (d2(p.x, p.y, pu.x, pu.y) >= LOOT_PICKUP_RADIUS ** 2) continue;
+        // Do not waste a consumable the player cannot benefit from yet.
+        if (pu.type === 'medkit' && p.hp >= this.maxHpFor(p)) continue;
+        if (pu.type === 'ammo' && p.mag >= WEAPON.magSize && p.reloadT <= 0) continue;
+        this.collectPickup(p, pu);
+        pu.ttl = -1;
+        break;
       }
     }
     this.pickups = this.pickups.filter((pu) => pu.ttl > 0);
+  }
+
+  private collectPickup(p: SimPlayer, pu: WorldPickup): void {
+    let amount = 0;
+    switch (pu.type) {
+      case 'tech':
+        this.tech.points += 1;
+        amount = 1;
+        break;
+      case 'scrap':
+        p.scrap += LOOT_SCRAP_AMOUNT;
+        amount = LOOT_SCRAP_AMOUNT;
+        break;
+      case 'medkit': {
+        const before = p.hp;
+        p.hp = Math.min(this.maxHpFor(p), p.hp + LOOT_MEDKIT_AMOUNT);
+        amount = Math.round(p.hp - before);
+        break;
+      }
+      case 'ammo':
+        p.mag = WEAPON.magSize;
+        p.reloadT = 0;
+        amount = WEAPON.magSize;
+        break;
+    }
+    this.events.push({ k: 'pickup', x: pu.x, y: pu.y, kind: pu.type, amount });
+  }
+
+  private updateLoot(dt: number): void {
+    this.lootTimer -= dt;
+    if (this.lootTimer > 0) return;
+    this.lootTimer = LOOT_SPAWN_INTERVAL;
+    if (this.pickups.length < LOOT_MAX) this.spawnLoot();
+  }
+
+  private rollLootType(): PickupType {
+    const r = Math.random();
+    if (r < 0.18) return 'tech';
+    if (r < 0.6) return 'scrap';
+    if (r < 0.8) return 'medkit';
+    return 'ammo';
+  }
+
+  /** Drop a supply cache in a distant glade, away from the workshop. */
+  private spawnLoot(): void {
+    if (this.pickups.length >= LOOT_MAX) return;
+    const rooms = this.map.rooms;
+    if (rooms.length < 2) return;
+    for (let attempt = 0; attempt < 28; attempt++) {
+      const room = rooms[1 + Math.floor(Math.random() * (rooms.length - 1))];
+      if (!room) continue;
+      const cx = (room.x + room.w / 2) * TILE + (Math.random() - 0.5) * room.w * TILE * 0.7;
+      const cy = (room.y + room.h / 2) * TILE + (Math.random() - 0.5) * room.h * TILE * 0.7;
+      if (Math.hypot(cx - this.workshop.x, cy - this.workshop.y) < LOOT_MIN_WORKSHOP_DIST) continue;
+      const spread = Math.max(TILE * 2, Math.min(room.w, room.h) * TILE * 0.34);
+      const point = this.findSpawnPoint(cx, cy, spread, 18);
+      if (!point) continue;
+      if (Math.hypot(point.x - this.workshop.x, point.y - this.workshop.y) < LOOT_MIN_WORKSHOP_DIST) continue;
+      if (this.pickups.some((p) => d2(p.x, p.y, point.x, point.y) < 190 * 190)) continue;
+      this.pickups.push({
+        id: this.pickupId++,
+        x: point.x,
+        y: point.y,
+        type: this.rollLootType(),
+        ttl: LOOT_TTL,
+      });
+      return;
+    }
   }
 
   // -------------------------------------------------------------- turrets
@@ -1527,7 +1616,7 @@ export class GameSim {
       id: p.id,
       x: p.x,
       y: p.y,
-      type: 'tech',
+      type: p.type,
       ttl: p.ttl,
     }));
 

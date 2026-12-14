@@ -16,7 +16,11 @@ export interface Dungeon {
   seed: number;
   w: number;
   h: number;
-  /** Flat row-major tile grid. 0 rock, 1 cave, 2 ruins, 3 depths, 4 workshop. */
+  /**
+   * Flat row-major tile grid.
+   * 0 = dense forest / rock, 1 = glade grass, 2 = forest trail,
+   * 3 = deep moss, 4 = workshop yard.
+   */
   tiles: Uint8Array;
   rooms: DungeonRoom[];
   workshop: { x: number; y: number; roomIndex: number };
@@ -34,9 +38,11 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
-function ri(rng: () => number, lo: number, hi: number): number {
-  if (hi <= lo) return lo;
-  return lo + Math.floor(rng() * (hi - lo + 1));
+/** Deterministic 2D hash in the 0..1 range. */
+function noise2(x: number, y: number, seed: number): number {
+  let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(seed | 0, 69069);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
 export function tileIndex(tx: number, ty: number): number {
@@ -64,122 +70,66 @@ export function tileCenter(tx: number, ty: number): { x: number; y: number } {
   return { x: tx * TILE + TILE / 2, y: ty * TILE + TILE / 2 };
 }
 
-function carveRect(tiles: Uint8Array, r: Rect, value: number): void {
-  const x0 = Math.max(0, r.x);
-  const y0 = Math.max(0, r.y);
-  const x1 = Math.min(MAP_W, r.x + r.w);
-  const y1 = Math.min(MAP_H, r.y + r.h);
-  for (let y = y0; y < y1; y++) {
-    for (let x = x0; x < x1; x++) tiles[y * MAP_W + x] = value;
-  }
-}
-
-function carveLine(tiles: Uint8Array, x0: number, y0: number, x1: number, y1: number, width: number): void {
-  const w = Math.max(1, width);
-  if (y0 === y1) {
-    const a = Math.min(x0, x1);
-    const b = Math.max(x0, x1);
-    carveRect(tiles, { x: a, y: y0, w: b - a + 1, h: w }, 1);
-  } else {
-    const a = Math.min(y0, y1);
-    const b = Math.max(y0, y1);
-    carveRect(tiles, { x: x0, y: a, w: w, h: b - a + 1 }, 1);
-  }
-}
-
-function carveCorridor(
+/** Carve an irregular elliptical clearing into the forest. */
+function carveClearing(
   tiles: Uint8Array,
+  pathMask: Uint8Array,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  seed: number,
+  markPath: boolean,
+): void {
+  const x0 = Math.max(3, Math.floor(cx - rx - 1));
+  const x1 = Math.min(MAP_W - 4, Math.ceil(cx + rx + 1));
+  const y0 = Math.max(3, Math.floor(cy - ry - 1));
+  const y1 = Math.min(MAP_H - 4, Math.ceil(cy + ry + 1));
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      const nx = (tx + 0.5 - cx) / rx;
+      const ny = (ty + 0.5 - cy) / ry;
+      const wobble = (noise2(tx, ty, seed) - 0.5) * 0.22;
+      if (Math.hypot(nx, ny) > 1 + wobble) continue;
+      const idx = ty * MAP_W + tx;
+      tiles[idx] = 1;
+      if (markPath) pathMask[idx] = 1;
+    }
+  }
+}
+
+/** Wide, gently curved forest trail between two clearing centres. */
+function carveTrail(
+  tiles: Uint8Array,
+  pathMask: Uint8Array,
   ax: number,
   ay: number,
   bx: number,
   by: number,
   rng: () => number,
+  seed: number,
 ): void {
-  const width = rng() < 0.35 ? 3 : 2;
-  const loX = Math.min(ax, bx);
-  const hiX = Math.max(ax, bx);
-  const loY = Math.min(ay, by);
-  const hiY = Math.max(ay, by);
-  const midX = ri(rng, Math.min(hiX, loX + 3), Math.max(loX, hiX - 3));
-  const midY = ri(rng, Math.min(hiY, loY + 3), Math.max(loY, hiY - 3));
-
-  if (rng() < 0.5) {
-    carveLine(tiles, ax, ay, midX, ay, width);
-    carveLine(tiles, midX, ay, midX, midY, width);
-    carveLine(tiles, midX, midY, bx, midY, width);
-    carveLine(tiles, bx, midY, bx, by, width);
-  } else {
-    carveLine(tiles, ax, ay, ax, midY, width);
-    carveLine(tiles, ax, midY, midX, midY, width);
-    carveLine(tiles, midX, midY, midX, by, width);
-    carveLine(tiles, midX, by, bx, by, width);
+  const dist = Math.hypot(bx - ax, by - ay);
+  const steps = Math.max(12, Math.ceil(dist * 1.7));
+  const bend = Math.min(11, dist * 0.3);
+  const mx = (ax + bx) / 2 + (rng() - 0.5) * bend;
+  const my = (ay + by) / 2 + (rng() - 0.5) * bend;
+  const radius = 2.4 + rng() * 1.3;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const it = 1 - t;
+    const x = it * it * ax + 2 * it * t * mx + t * t * bx;
+    const y = it * it * ay + 2 * it * t * my + t * t * by;
+    carveClearing(tiles, pathMask, x, y, radius, radius, seed, true);
   }
 }
 
-interface BspNode {
-  rect: Rect;
-  left: BspNode | null;
-  right: BspNode | null;
-  rooms: DungeonRoom[];
-}
-
-function makeRoom(node: Rect, rng: () => number): DungeonRoom {
-  const maxW = Math.max(6, Math.min(20, node.w - 4));
-  const maxH = Math.max(6, Math.min(20, node.h - 4));
-  const w = ri(rng, Math.min(7, maxW), maxW);
-  const h = ri(rng, Math.min(7, maxH), maxH);
-  const x = ri(rng, node.x + 2, node.x + Math.max(2, node.w - w - 2));
-  const y = ri(rng, node.y + 2, node.y + Math.max(2, node.h - h - 2));
+function makeRoomRect(cx: number, cy: number, rx: number, ry: number): DungeonRoom {
+  const x = Math.max(3, Math.min(MAP_W - 4, Math.floor(cx - rx)));
+  const y = Math.max(3, Math.min(MAP_H - 4, Math.floor(cy - ry)));
+  const w = Math.max(1, Math.min(MAP_W - 4 - x, Math.ceil(rx * 2)));
+  const h = Math.max(1, Math.min(MAP_H - 4 - y, Math.ceil(ry * 2)));
   return { x, y, w, h, biome: 1 };
-}
-
-function buildBsp(rect: Rect, depth: number, rng: () => number, tiles: Uint8Array): BspNode {
-  const canSplitH = rect.h >= 38;
-  const canSplitV = rect.w >= 38;
-  if (depth >= 6 || (!canSplitH && !canSplitV)) {
-    const room = makeRoom(rect, rng);
-    carveRect(tiles, room, 1);
-    return { rect, left: null, right: null, rooms: [room] };
-  }
-
-  const vertical = canSplitV && (!canSplitH || rect.w > rect.h || (rect.w === rect.h && rng() < 0.5));
-  const node: BspNode = { rect, left: null, right: null, rooms: [] };
-  if (vertical) {
-    const min = Math.floor(rect.w * 0.38);
-    const max = Math.floor(rect.w * 0.62);
-    const split = rect.x + ri(rng, min, max);
-    node.left = buildBsp({ x: rect.x, y: rect.y, w: split - rect.x, h: rect.h }, depth + 1, rng, tiles);
-    node.right = buildBsp(
-      { x: split, y: rect.y, w: rect.x + rect.w - split, h: rect.h },
-      depth + 1,
-      rng,
-      tiles,
-    );
-  } else {
-    const min = Math.floor(rect.h * 0.38);
-    const max = Math.floor(rect.h * 0.62);
-    const split = rect.y + ri(rng, min, max);
-    node.left = buildBsp({ x: rect.x, y: rect.y, w: rect.w, h: split - rect.y }, depth + 1, rng, tiles);
-    node.right = buildBsp(
-      { x: rect.x, y: split, w: rect.w, h: rect.y + rect.h - split },
-      depth + 1,
-      rng,
-      tiles,
-    );
-  }
-  node.rooms = [...node.left.rooms, ...node.right.rooms];
-
-  const a = node.left.rooms[ri(rng, 0, node.left.rooms.length - 1)];
-  const b = node.right.rooms[ri(rng, 0, node.right.rooms.length - 1)];
-  carveCorridor(
-    tiles,
-    Math.floor(a.x + a.w / 2),
-    Math.floor(a.y + a.h / 2),
-    Math.floor(b.x + b.w / 2),
-    Math.floor(b.y + b.h / 2),
-    rng,
-  );
-  return node;
 }
 
 function bfsReachable(tiles: Uint8Array, start: number): Uint8Array {
@@ -210,102 +160,186 @@ function bfsReachable(tiles: Uint8Array, start: number): Uint8Array {
   return seen;
 }
 
+/** True when every tile in a (2r+1) square around the tile is open floor. */
+function openCentre(tiles: Uint8Array, reachable: Uint8Array, tx: number, ty: number, r: number): boolean {
+  for (let oy = -r; oy <= r; oy++) {
+    for (let ox = -r; ox <= r; ox++) {
+      const nx = tx + ox;
+      const ny = ty + oy;
+      if (nx < 1 || ny < 1 || nx >= MAP_W - 1 || ny >= MAP_H - 1) return false;
+      const idx = ny * MAP_W + nx;
+      if (tiles[idx] === 0 || !reachable[idx]) return false;
+    }
+  }
+  return true;
+}
+
 export function generateDungeon(seed: number): Dungeon {
   const rng = mulberry32(seed || 1);
   const tiles = new Uint8Array(MAP_W * MAP_H);
-  const rootRect = { x: 4, y: 4, w: MAP_W - 8, h: MAP_H - 8 };
-  const root = buildBsp(rootRect, 0, rng, tiles);
-  const rooms = root.rooms;
+  const pathMask = new Uint8Array(MAP_W * MAP_H);
+  const rooms: DungeonRoom[] = [];
+  const glades: { cx: number; cy: number; rx: number; ry: number }[] = [];
 
-  // Pick the chamber nearest the middle of the map and turn it into the
-  // workshop room. Expanding the existing room keeps the BSP corridor tree
-  // intact and guarantees a connected workshop.
-  let wsIndex = 0;
-  let best = Infinity;
-  for (let i = 0; i < rooms.length; i++) {
-    const r = rooms[i];
-    const cx = r.x + r.w / 2;
-    const cy = r.y + r.h / 2;
-    const d = (cx - MAP_W / 2) ** 2 + (cy - MAP_H / 2) ** 2;
-    if (d < best) {
-      best = d;
-      wsIndex = i;
-    }
-  }
-  const wsRoom = rooms[wsIndex];
-  const wcx = Math.floor(wsRoom.x + wsRoom.w / 2);
-  const wcy = Math.floor(wsRoom.y + wsRoom.h / 2);
-  const half = 10;
-  const nx = Math.max(4, Math.min(MAP_W - 4 - half * 2, wcx - half));
-  const ny = Math.max(4, Math.min(MAP_H - 4 - half * 2, wcy - half));
-  wsRoom.x = nx;
-  wsRoom.y = ny;
-  wsRoom.w = half * 2 + 1;
-  wsRoom.h = half * 2 + 1;
-  carveRect(tiles, wsRoom, 4);
+  // The workshop sits in a wide, fully open yard in the middle of the forest.
+  const wsCx = MAP_W / 2;
+  const wsCy = MAP_H / 2;
+  const wsR = 15;
+  carveClearing(tiles, pathMask, wsCx, wsCy, wsR, wsR, seed, false);
+  rooms.push(makeRoomRect(wsCx, wsCy, wsR, wsR));
+  glades.push({ cx: wsCx, cy: wsCy, rx: wsR, ry: wsR });
 
-  // Add a handful of winding dead ends and alcoves.
-  for (let i = 0; i < 18; i++) {
-    const tx = ri(rng, 6, MAP_W - 7);
-    const ty = ri(rng, 6, MAP_H - 7);
-    if (tiles[ty * MAP_W + tx] !== 1) continue;
-    const dir = ri(rng, 0, 3);
-    const len = ri(rng, 3, 8);
-    let x = tx;
-    let y = ty;
-    for (let s = 0; s < len; s++) {
-      if (dir === 0) y--;
-      else if (dir === 1) x++;
-      else if (dir === 2) y++;
-      else x--;
-      if (x < 3 || y < 3 || x >= MAP_W - 3 || y >= MAP_H - 3) break;
-      const idx = y * MAP_W + x;
-      if (tiles[idx] === 0) tiles[idx] = 1;
+  // Broad forest glades on a jittered grid. Radii are deliberately large so
+  // the map plays as connected open forest instead of narrow corridors.
+  const cell = 18;
+  const base = 9;
+  for (let row = 0; row < 5; row++) {
+    for (let col = 0; col < 5; col++) {
+      const cx = base + col * cell + cell / 2 + (rng() - 0.5) * 5;
+      const cy = base + row * cell + cell / 2 + (rng() - 0.5) * 5;
+      if (Math.hypot(cx - wsCx, cy - wsCy) < 23) continue;
+      if (rng() < 0.12) continue;
+      const rx = 8.0 + rng() * 3.6;
+      const ry = 8.0 + rng() * 3.6;
+      carveClearing(tiles, pathMask, cx, cy, rx, ry, seed + rooms.length * 17, false);
+      rooms.push(makeRoomRect(cx, cy, rx, ry));
+      glades.push({ cx, cy, rx, ry });
     }
   }
 
-  const wsWorld = {
-    x: (wsRoom.x + wsRoom.w / 2) * TILE,
-    y: (wsRoom.y + wsRoom.h / 2) * TILE,
-  };
-
-  // Paint biome floors by distance from the workshop (deeper = farther).
-  for (let y = 0; y < MAP_H; y++) {
-    for (let x = 0; x < MAP_W; x++) {
-      const idx = y * MAP_W + x;
-      if (tiles[idx] !== 1) continue;
-      const wx = x * TILE + TILE / 2;
-      const wy = y * TILE + TILE / 2;
-      const dist = Math.hypot(wx - wsWorld.x, wy - wsWorld.y) + ((x * 73 + y * 151) % 11) * 22;
-      tiles[idx] = dist < 920 ? 1 : dist < 1720 ? 2 : 3;
+  // Connect every glade to the closest already-connected glade using broad
+  // trails, so the whole forest stays traversable.
+  const connected = new Set<number>([0]);
+  while (connected.size < glades.length) {
+    let bestA = 0;
+    let bestB = 1;
+    let bestDist = Infinity;
+    for (const a of connected) {
+      for (let b = 1; b < glades.length; b++) {
+        if (connected.has(b)) continue;
+        const d = Math.hypot(glades[a].cx - glades[b].cx, glades[a].cy - glades[b].cy);
+        if (d < bestDist) {
+          bestDist = d;
+          bestA = a;
+          bestB = b;
+        }
+      }
+    }
+    if (!connected.has(bestB)) {
+      carveTrail(
+        tiles,
+        pathMask,
+        glades[bestA].cx,
+        glades[bestA].cy,
+        glades[bestB].cx,
+        glades[bestB].cy,
+        rng,
+        seed + bestB * 31 + 7,
+      );
+      connected.add(bestB);
     }
   }
 
-  // Remove any stray unreachable pockets, then keep only rooms connected to
-  // the workshop as spawn zones.
-  const start = tileIndex(Math.floor(wsWorld.x / TILE), Math.floor(wsWorld.y / TILE));
+  // Loop trails make the forest less linear and give flanking routes.
+  for (let i = 0; i < 6; i++) {
+    const a = 1 + Math.floor(rng() * Math.max(1, glades.length - 1));
+    const b = 1 + Math.floor(rng() * Math.max(1, glades.length - 1));
+    if (a === b) continue;
+    const d = Math.hypot(glades[a].cx - glades[b].cx, glades[a].cy - glades[b].cy);
+    if (d < 18 || d > 38) continue;
+    carveTrail(
+      tiles,
+      pathMask,
+      glades[a].cx,
+      glades[a].cy,
+      glades[b].cx,
+      glades[b].cy,
+      rng,
+      seed + 201 + i * 13,
+    );
+  }
+
+  // Small thickets and boulders inside glades. Kept away from clearing centres
+  // and trails so the open spaces stay open while still offering cover.
+  for (let i = 1; i < glades.length; i++) {
+    const g = glades[i];
+    const clusters = 2 + Math.floor(rng() * 3);
+    for (let k = 0; k < clusters; k++) {
+      const ang = rng() * Math.PI * 2;
+      const rr = 0.42 + rng() * 0.46;
+      const ox = g.cx + Math.cos(ang) * g.rx * rr;
+      const oy = g.cy + Math.sin(ang) * g.ry * rr;
+      const size = 1 + (rng() < 0.4 ? 1 : 0) + (rng() < 0.16 ? 1 : 0);
+      for (let by = 0; by < size; by++) {
+        for (let bx = 0; bx < size; bx++) {
+          const tx = Math.floor(ox) + bx;
+          const ty = Math.floor(oy) + by;
+          if (tx < 4 || ty < 4 || tx >= MAP_W - 4 || ty >= MAP_H - 4) continue;
+          const idx = ty * MAP_W + tx;
+          if (tiles[idx] === 0 || pathMask[idx]) continue;
+          if (Math.hypot(tx + 0.5 - g.cx, ty + 0.5 - g.cy) < 3) continue;
+          tiles[idx] = 0;
+        }
+      }
+    }
+  }
+
+  // Paint the forest floor: packed yard around the workshop, dirt trails,
+  // grass glades and deeper moss toward the edges.
+  for (let ty = 0; ty < MAP_H; ty++) {
+    for (let tx = 0; tx < MAP_W; tx++) {
+      const idx = ty * MAP_W + tx;
+      if (tiles[idx] === 0) continue;
+      const dWs = Math.hypot(tx + 0.5 - wsCx, ty + 0.5 - wsCy);
+      if (dWs <= wsR + 0.5) {
+        tiles[idx] = 4;
+      } else if (pathMask[idx]) {
+        tiles[idx] = 2;
+      } else {
+        const n = noise2(tx, ty, seed + 77);
+        if (dWs > 28) tiles[idx] = n < 0.16 ? 1 : 3;
+        else tiles[idx] = n < 0.12 ? 3 : 1;
+      }
+    }
+  }
+
+  // Drop unreachable pockets so every walkable tile is connected.
+  const start = tileIndex(Math.floor(wsCx), Math.floor(wsCy));
   const reachable = bfsReachable(tiles, start);
   for (let i = 0; i < tiles.length; i++) {
     if (tiles[i] !== 0 && !reachable[i]) tiles[i] = 0;
   }
 
-  const candidateSpawns = rooms
-    .map((r, i) => {
-      const cx = (r.x + r.w / 2) * TILE;
-      const cy = (r.y + r.h / 2) * TILE;
-      return { r, i, distance: Math.hypot(cx - wsWorld.x, cy - wsWorld.y) };
-    })
-    .filter((v) => v.i !== wsIndex)
+  // Spawn zones are the glades furthest from the workshop, with a guaranteed
+  // open 5x5 tile centre so any zombie tier can stand there.
+  const candidates = glades
+    .map((g, i) => ({
+      g,
+      i,
+      distance: Math.hypot(g.cx - wsCx, g.cy - wsCy),
+    }))
+    .filter((v) => v.i !== 0)
     .sort((a, b) => b.distance - a.distance);
 
   const spawnRooms: { x: number; y: number; roomIndex: number }[] = [];
-  for (const cand of candidateSpawns) {
-    const cx = Math.floor(cand.r.x + cand.r.w / 2);
-    const cy = Math.floor(cand.r.y + cand.r.h / 2);
-    if (!reachable[tileIndex(cx, cy)]) continue;
+  for (const cand of candidates) {
+    const g = cand.g;
+    const tx0 = Math.max(4, Math.floor(g.cx - g.rx));
+    const tx1 = Math.min(MAP_W - 5, Math.ceil(g.cx + g.rx));
+    const ty0 = Math.max(4, Math.floor(g.cy - g.ry));
+    const ty1 = Math.min(MAP_H - 5, Math.ceil(g.cy + g.ry));
+    let best: { tx: number; ty: number; score: number } | null = null;
+    for (let ty = ty0; ty <= ty1; ty++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        if (!openCentre(tiles, reachable, tx, ty, 2)) continue;
+        const score = Math.hypot(tx + 0.5 - g.cx, ty + 0.5 - g.cy);
+        if (!best || score < best.score) best = { tx, ty, score };
+      }
+    }
+    if (!best) continue;
     spawnRooms.push({
-      x: (cand.r.x + cand.r.w / 2) * TILE,
-      y: (cand.r.y + cand.r.h / 2) * TILE,
+      x: (best.tx + 0.5) * TILE,
+      y: (best.ty + 0.5) * TILE,
       roomIndex: cand.i,
     });
     if (spawnRooms.length >= 7) break;
@@ -317,7 +351,7 @@ export function generateDungeon(seed: number): Dungeon {
     h: MAP_H,
     tiles,
     rooms,
-    workshop: { x: wsWorld.x, y: wsWorld.y, roomIndex: wsIndex },
+    workshop: { x: wsCx * TILE, y: wsCy * TILE, roomIndex: 0 },
     spawns: spawnRooms,
   };
 }
@@ -391,7 +425,6 @@ export function collideCircle(d: Dungeon, entity: { x: number; y: number }, radi
 }
 
 export function circleClearOfWalls(d: Dungeon, x: number, y: number, radius: number): boolean {
-  const test = { x, y };
   const minX = Math.floor((x - radius) / TILE);
   const maxX = Math.floor((x + radius) / TILE);
   const minY = Math.floor((y - radius) / TILE);

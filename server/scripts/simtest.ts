@@ -9,6 +9,9 @@ import {
   MAP_W,
   strengthMultiplier,
   TECH_MAP,
+  LOOT_MIN_WORKSHOP_DIST,
+  LOOT_SCRAP_AMOUNT,
+  LOOT_MEDKIT_AMOUNT,
 } from '../../shared/src/index';
 
 let failures = 0;
@@ -167,6 +170,53 @@ check(
     `${bad.length} bad of ${list.length}`,
   );
 }
+
+// ---- 5c. world loot spawns away from the workshop, on open floor --------
+{
+  const sim = new GameSim('solo', [{ id: 'bot', name: 'Bot' }], { seed: 42, gameMode: 'endless' });
+  const anySim = sim as unknown as {
+    pickups: { id: number; x: number; y: number; type: string; ttl: number }[];
+    decayPickups: (dt: number) => void;
+  };
+  const list = anySim.pickups;
+  const ws = sim.workshop;
+  const badFloor = list.filter((p) => !circleClearOfWalls(sim.map, p.x, p.y, 14));
+  const tooClose = list.filter(
+    (p) => Math.hypot(p.x - ws.x, p.y - ws.y) < LOOT_MIN_WORKSHOP_DIST - 1,
+  );
+  check('world loot spawns on open floor', list.length >= 8 && badFloor.length === 0, `${list.length} caches, ${badFloor.length} blocked`);
+  check(
+    'world loot stays away from the workshop',
+    tooClose.length === 0,
+    `${tooClose.length} too close`,
+  );
+  check(
+    'world loot has several cache kinds',
+    new Set(list.map((p) => p.type)).size >= 3,
+    [...new Set(list.map((p) => p.type))].join(', '),
+  );
+  const me = sim.players.get('bot')!;
+  const place = (type: 'scrap' | 'medkit' | 'tech' | 'ammo') => {
+    anySim.pickups = [{ id: 9000, x: me.x, y: me.y, type, ttl: 30 }];
+  };
+  const scrapBefore = me.scrap;
+  place('scrap');
+  anySim.decayPickups(TICK_DT);
+  check('scrap cache grants scrap', me.scrap === scrapBefore + LOOT_SCRAP_AMOUNT, `+${me.scrap - scrapBefore}`);
+  me.hp = 40;
+  place('medkit');
+  anySim.decayPickups(TICK_DT);
+  check('medkit cache heals', me.hp === 40 + LOOT_MEDKIT_AMOUNT, `hp=${me.hp}`);
+  me.mag = 1;
+  place('ammo');
+  anySim.decayPickups(TICK_DT);
+  check('ammo cache refills the magazine', me.mag === 8, `mag=${me.mag}`);
+  const tpBefore = sim.tech.points;
+  place('tech');
+  anySim.decayPickups(TICK_DT);
+  check('tech cache grants a tech point', sim.tech.points === tpBefore + 1, `tp=${sim.tech.points}`);
+}
+
 
 // ---- 6. friendly fire is 20% -------------------------------------------
 {

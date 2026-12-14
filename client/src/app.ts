@@ -437,10 +437,21 @@ export class App {
         case 'repair':
           this.scene.fx.floatText(ev.x, ev.y - 20, 'REPAIRED', 0x7dffb0);
           break;
-        case 'pickup':
-          this.scene.fx.floatText(ev.x, ev.y - 12, '+1 TECH', 0xff7fd0);
+        case 'pickup': {
+          const kind = ev.kind ?? 'tech';
+          const amount = ev.amount ?? 0;
+          if (kind === 'scrap') {
+            this.scene.fx.floatText(ev.x, ev.y - 12, `+${amount} SCRAP`, 0xffb347);
+          } else if (kind === 'ammo') {
+            this.scene.fx.floatText(ev.x, ev.y - 12, `+${amount} AMMO`, 0xa8d86a);
+          } else if (kind === 'medkit') {
+            this.scene.fx.floatText(ev.x, ev.y - 12, `+${amount} HP`, 0x7dffb0);
+          } else {
+            this.scene.fx.floatText(ev.x, ev.y - 12, '+1 TECH', 0xff7fd0);
+          }
           this.sfx.pickup();
           break;
+        }
         case 'deny':
           if (now - this.lastDenySfx > 220) {
             this.lastDenySfx = now;
