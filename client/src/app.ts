@@ -1,0 +1,471 @@
+import Phaser from 'phaser';
+import {
+  MAX_TURRETS,
+  MAX_TURRETS_PER_PLAYER,
+  TURRET_DEFS,
+  WORKSHOP_RADIUS,
+  type GameEvent,
+  type GameMode,
+  type ServerMsg,
+  type Snapshot,
+  type TechState,
+  type TurretType,
+  circleClearOfWalls,
+  dungeonFromWire,
+  type Dungeon,
+  TECH_MAP,
+} from '../../shared/src/index';
+import { type Sampled, SnapshotBuffer } from './view';
+import { Sfx } from './audio';
+import { Net } from './net';
+import { UI, type UICallbacks } from './ui';
+import { GameScene } from './scenes/GameScene';
+
+interface BuildCheck {
+  ok: boolean;
+  reason?: string;
+}
+
+export class App {
+  ui!: UI;
+  private buffer = new SnapshotBuffer();
+  private net: Net;
+  private sfx = new Sfx();
+  private scene!: GameScene;
+  game!: Phaser.Game;
+
+  playerId = '';
+  roomCode = '';
+  isHost = false;
+  started = false;
+  mode: GameMode = 'wave';
+  targetWaves = 10;
+  tech: TechState = { points: 0, unlocked: ['core'] };
+  buildType: TurretType | null = null;
+  dungeon: Dungeon | null = null;
+  private techSig = '';
+  private gameOverShown = false;
+  private lastRequestedLb: GameMode = 'wave';
+  private lastShotSfx = 0;
+  private lastDenySfx = 0;
+  private leaving = false;
+  private reconnectTimer = 0;
+
+  constructor() {
+    const callbacks: UICallbacks = {
+      create: (name, mode, waves) => this.createRoom(name, mode, waves),
+      join: (code, name) => this.joinRoom(code, name),
+      leave: () => this.leaveRoom(true),
+      ready: (value) => this.net.send({ t: 'ready', ready: value }),
+      start: () => this.net.send({ t: 'start' }),
+      kick: (id) => this.net.send({ t: 'kick', id }),
+      chat: (text) => this.net.send({ t: 'chat', text }),
+      setMode: (mode, waves) => this.net.send({ t: 'game_mode_vote', mode, targetWaves: waves }),
+      unlockTech: (node) => this.net.send({ t: 'tech_unlock', node }),
+      selectBuild: (type) => this.setBuildType(type),
+      upgradeTurret: (id) => this.net.send({ t: 'turret_upgrade', turretId: id }),
+      removeTurret: (id) => this.net.send({ t: 'turret_remove', turretId: id }),
+      repairTurret: () => this.net.send({ t: 'act', a: 'repair' }),
+      workshop: (kind) => this.net.send({ t: 'workshop_repair', kind }),
+      leaderboard: (mode) => {
+        this.lastRequestedLb = mode;
+        this.net.send({ t: 'leaderboard_get', mode, limit: 50 });
+      },
+      retry: () => this.retry(),
+      quit: () => this.leaveRoom(true),
+    };
+    this.ui = new UI(callbacks);
+
+    this.scene = new GameScene(this);
+    this.game = new Phaser.Game({
+      type: Phaser.WEBGL,
+      parent: 'game-root',
+      backgroundColor: '#050607',
+      pixelArt: true,
+      roundPixels: true,
+      scale: {
+        mode: Phaser.Scale.RESIZE,
+        autoCenter: Phaser.Scale.NO_CENTER,
+        width: window.innerWidth,
+        height: window.innerHeight,
+      },
+      render: {
+        antialias: false,
+        pixelArt: true,
+        roundPixels: true,
+        powerPreference: 'high-performance',
+      },
+      scene: [this.scene],
+    });
+
+    this.net = new Net({
+      onMsg: (msg) => this.onMsg(msg),
+      onOpen: () => {
+        this.net.ping();
+        if (!this.started) this.ui.setMenuError('');
+      },
+      onClose: () => {
+        if (this.leaving) return;
+        this.resetSession();
+        this.ui.showMenu('DISCONNECTED FROM THE SERVER. RETRYING…');
+        if (!this.reconnectTimer) {
+          this.reconnectTimer = window.setTimeout(() => {
+            this.reconnectTimer = 0;
+            this.net.connect();
+          }, 1500);
+        }
+      },
+    });
+    this.net.connect();
+
+    const wake = (): void => this.sfx.ensure();
+    document.addEventListener('pointerdown', wake, { once: true });
+    document.addEventListener('keydown', wake, { once: true });
+    window.setInterval(() => this.net.ping(), 3000);
+
+    this.ui.showMenu();
+  }
+
+  // ------------------------------------------------------------- lifecycle
+
+  private createRoom(name: string, mode: GameMode, waves: number): void {
+    this.ui.setMenuError('');
+    this.net.send({ t: 'create', name, mode, targetWaves: waves });
+  }
+
+  private joinRoom(code: string, name: string): void {
+    if (code.length !== 4) {
+      this.ui.setMenuError('ROOM CODES ARE 4 CHARACTERS.');
+      return;
+    }
+    this.net.send({ t: 'join', code, name });
+  }
+
+  leaveRoom(showMenu: boolean): void {
+    this.leaving = true;
+    this.net.send({ t: 'leave' });
+    this.resetSession();
+    this.scene.endMatch();
+    if (showMenu) this.ui.showMenu();
+    this.leaving = false;
+  }
+
+  private resetSession(): void {
+    this.started = false;
+    this.roomCode = '';
+    this.isHost = false;
+    this.playerId = '';
+    this.tech = { points: 0, unlocked: ['core'] };
+    this.techSig = '';
+    this.buildType = null;
+    this.gameOverShown = false;
+    this.buffer.clear();
+    this.dungeon = null;
+    this.scene.endMatch();
+    document.getElementById('game-root')?.classList.remove('active');
+  }
+
+  private retry(): void {
+    this.net.send({ t: 'start' });
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  sample(now: number): Sampled | null {
+    return this.buffer.sample(now, 95);
+  }
+
+  get latest(): Snapshot | null {
+    return this.buffer.latest;
+  }
+
+  sendInput(d: { moveX: number; moveY: number; angle: number; fire: boolean }): void {
+    this.net.send({ t: 'input', d });
+  }
+
+  sendAction(a: 'reload' | 'operate' | 'repair'): void {
+    this.net.send({ t: 'act', a });
+  }
+
+  isTyping(): boolean {
+    return this.ui.isTyping();
+  }
+
+  isOverlayOpen(): boolean {
+    return this.ui.isOverlayOpen();
+  }
+
+  buildBusy(): boolean {
+    return this.ui.buildOpen && Boolean(this.buildType);
+  }
+
+  setBuildType(type: TurretType | null): void {
+    this.buildType = type;
+    this.ui.syncBuildType(type);
+    this.scene.selectionChanged();
+  }
+
+  checkBuild(type: TurretType, x: number, y: number): BuildCheck {
+    const snap = this.buffer.latest;
+    const me = snap?.players.find((p) => p.id === this.playerId);
+    const dungeon = this.dungeon;
+    const def = TURRET_DEFS[type];
+    if (!snap || !me || !dungeon) return { ok: false, reason: 'NOT READY' };
+    if (me.dead) return { ok: false, reason: 'YOU ARE DOWN' };
+    if (!this.tech.unlocked.includes(def.unlock)) return { ok: false, reason: 'TURRET LOCKED' };
+    if (snap.turrets.length >= MAX_TURRETS) return { ok: false, reason: 'TURRET LIMIT REACHED' };
+    const own = snap.turrets.filter((t) => t.owner === this.playerId).length;
+    if (own >= MAX_TURRETS_PER_PLAYER) return { ok: false, reason: 'MAX 2 TURRETS PER SURVIVOR' };
+    if (me.scrap < def.cost) return { ok: false, reason: 'NOT ENOUGH SCRAP' };
+    if (Math.hypot(me.x - x, me.y - y) > 700) return { ok: false, reason: 'TOO FAR AWAY' };
+    if (!circleClearOfWalls(dungeon, x, y, 20)) return { ok: false, reason: 'BLOCKED BY ROCK' };
+    if (
+      Math.hypot(x - snap.workshop.x, y - snap.workshop.y) <
+      WORKSHOP_RADIUS + 34
+    ) {
+      return { ok: false, reason: 'TOO CLOSE TO WORKSHOP' };
+    }
+    for (const t of snap.turrets) {
+      if (Math.hypot(x - t.x, y - t.y) < 52) return { ok: false, reason: 'TOO CLOSE TO TURRET' };
+    }
+    return { ok: true };
+  }
+
+  placeBuild(x: number, y: number): void {
+    const type = this.buildType;
+    if (!type) return;
+    const check = this.checkBuild(type, x, y);
+    if (!check.ok) {
+      this.ui.toast(check.reason || 'CANNOT BUILD HERE', 'error');
+      this.sfx.deny();
+      return;
+    }
+    this.net.send({ t: 'turret_build', type, x: Math.round(x), y: Math.round(y) });
+  }
+
+  // ------------------------------------------------------------------- net
+
+  private onMsg(msg: ServerMsg): void {
+    switch (msg.t) {
+      case 'joined':
+        this.playerId = msg.playerId;
+        this.roomCode = msg.code;
+        this.isHost = msg.host;
+        break;
+      case 'lobby':
+        this.roomCode = msg.code;
+        this.isHost = msg.host === this.playerId;
+        this.mode = msg.mode;
+        this.targetWaves = msg.targetWaves;
+        if (!this.started) {
+          this.ui.showLobby(
+            {
+              code: msg.code,
+              host: msg.host,
+              players: msg.players,
+              mode: msg.mode,
+              targetWaves: msg.targetWaves,
+            },
+            this.playerId,
+            this.isHost,
+          );
+        }
+        break;
+      case 'error':
+        if (this.started) this.ui.toast(msg.msg, 'error');
+        else this.ui.setMenuError(msg.msg);
+        break;
+      case 'started': {
+        this.started = true;
+        this.mode = msg.mode;
+        this.targetWaves = msg.targetWaves;
+        this.gameOverShown = false;
+        this.tech = { points: 0, unlocked: ['core'] };
+        this.techSig = '';
+        this.buffer.clear();
+        this.dungeon = null;
+        this.buildType = null;
+        this.ui.closeGameOver();
+        this.ui.showGame();
+        this.scene.endMatch();
+        this.sfx.ensure();
+        break;
+      }
+      case 'dungeon_map': {
+        this.dungeon = dungeonFromWire(msg.map);
+        if (this.started) this.scene.startMatch(this.dungeon);
+        break;
+      }
+      case 'snap':
+        this.onSnapshot(msg.s);
+        break;
+      case 'chat':
+        this.ui.addChat(msg.msg);
+        break;
+      case 'closed':
+        this.resetSession();
+        this.ui.showMenu(msg.reason || 'CONNECTION CLOSED.');
+        break;
+      case 'leaderboard': {
+        this.ui.setLeaderboard(msg.entries, this.lastRequestedLb);
+        if (this.ui.gameOverOpen) this.ui.setGameOverBoard(msg.entries);
+        break;
+      }
+      case 'zombie_strength': {
+        this.ui.toast(
+          `ZOMBIES ARE NOW ${msg.percent}% STRONGER`,
+          'strength',
+          `${msg.mult.toFixed(2)}× HP · DAMAGE · SPEED`,
+        );
+        this.sfx.strength();
+        break;
+      }
+      case 'wave_start':
+        this.ui.toast(`WAVE ${msg.wave} INCOMING`, 'wave', `${msg.total} ZOMBIES`);
+        this.sfx.wave();
+        break;
+      case 'wave_end':
+        this.ui.toast(`WAVE ${msg.wave} CLEARED`, 'good', 'REGROUP · REPAIR · RESEARCH');
+        this.sfx.victory();
+        break;
+      case 'tech_tree':
+        this.setTech(msg.tech);
+        break;
+      case 'tech_unlocked': {
+        this.setTech(msg.tech);
+        const node = TECH_MAP[msg.node];
+        this.ui.toast(`${node ? node.name : msg.node} RESEARCHED`, 'good');
+        this.sfx.build();
+        break;
+      }
+      case 'game_mode_set':
+        this.mode = msg.mode;
+        this.targetWaves = msg.targetWaves;
+        this.ui.setModeState(msg.mode, msg.targetWaves);
+        break;
+      case 'pong':
+        this.net.latency = performance.now() - msg.ts;
+        break;
+      default:
+        break;
+    }
+  }
+
+  private setTech(tech: TechState): void {
+    this.tech = { points: tech.points, unlocked: [...tech.unlocked] };
+    this.techSig = `${tech.points}:${tech.unlocked.join(',')}`;
+    this.ui.updateTech(this.tech);
+    this.scene.selectionChanged();
+  }
+
+  private onSnapshot(snap: Snapshot): void {
+    this.buffer.push(snap);
+    this.mode = snap.gameMode;
+    const sig = `${snap.tech.points}:${snap.tech.unlocked.join(',')}`;
+    if (sig !== this.techSig) {
+      this.tech = { points: snap.tech.points, unlocked: [...snap.tech.unlocked] };
+      this.techSig = sig;
+      this.ui.updateTech(this.tech);
+    }
+    this.ui.updateHUD(snap, this.tech);
+    this.handleEvents(snap.events, snap);
+
+    if (snap.phase === 'gameover' && !this.gameOverShown) {
+      this.gameOverShown = true;
+      this.lastRequestedLb = snap.gameMode;
+      this.net.send({ t: 'leaderboard_get', mode: snap.gameMode, limit: 50 });
+      // The server records the score ~1.5s after game over; refresh once it is written.
+      window.setTimeout(() => {
+        this.net.send({ t: 'leaderboard_get', mode: snap.gameMode, limit: 50 });
+      }, 2200);
+      this.ui.showGameOver(snap, this.isHost, this.ui.leaderboard);
+      this.ui.toast(
+        snap.victory ? 'WORKSHOP SAVED' : 'WORKSHOP DESTROYED',
+        snap.victory ? 'good' : 'danger',
+        snap.victory ? 'ALL WAVES CLEARED' : 'THE HORDE BROKE THROUGH',
+      );
+      if (snap.victory) this.sfx.victory();
+      else this.sfx.gameover();
+      this.pointerReset();
+    }
+  }
+
+  private pointerReset(): void {
+    this.scene.input.manager.activePointer.reset();
+  }
+
+  private handleEvents(events: GameEvent[], snap: Snapshot): void {
+    const self = snap.you;
+    const now = performance.now();
+    for (const ev of events) {
+      switch (ev.k) {
+        case 'shot':
+          this.scene.fx.shot(ev.x, ev.y, ev.x2, ev.y2, ev.color, 2);
+          if (ev.p === self || now - this.lastShotSfx > 70) {
+            this.lastShotSfx = now;
+            this.sfx.shot();
+          }
+          break;
+        case 'turret_shot':
+          this.scene.fx.turretShot(ev.x, ev.y, ev.x2, ev.y2, ev.color);
+          if (now - this.lastShotSfx > 90) {
+            this.lastShotSfx = now;
+            if (ev.type.includes('heavy')) this.sfx.heavy();
+            else this.sfx.turret();
+          }
+          break;
+        case 'flame':
+          this.scene.fx.flame(ev.x, ev.y, ev.radius);
+          break;
+        case 'arc':
+          this.scene.fx.arc(ev.x1, ev.y1, ev.x2, ev.y2);
+          break;
+        case 'hit':
+          this.scene.fx.hit(ev.x, ev.y);
+          break;
+        case 'kill':
+          this.scene.fx.kill(ev.x, ev.y, ev.tier, ev.pts);
+          this.sfx.kill();
+          break;
+        case 'friendly':
+          this.scene.fx.floatText(ev.x, ev.y, 'FRIENDLY FIRE!', 0xff5a4a);
+          break;
+        case 'build':
+          this.scene.fx.floatText(ev.x, ev.y - 20, 'TURRET ONLINE', 0x7dffb0);
+          this.sfx.build();
+          break;
+        case 'repair':
+          this.scene.fx.floatText(ev.x, ev.y - 20, 'REPAIRED', 0x7dffb0);
+          break;
+        case 'pickup':
+          this.scene.fx.floatText(ev.x, ev.y - 12, '+1 TECH', 0xff7fd0);
+          this.sfx.pickup();
+          break;
+        case 'deny':
+          if (now - this.lastDenySfx > 220) {
+            this.lastDenySfx = now;
+            this.sfx.deny();
+          }
+          this.scene.fx.floatText(ev.x, ev.y - 24, 'DENIED', 0xff5a4a);
+          break;
+        case 'down':
+          this.scene.fx.floatText(ev.x, ev.y - 24, 'DOWN', 0xff5a4a);
+          if (ev.p === self) this.ui.toast('YOU ARE DOWN — RESPAWNING AT THE WORKSHOP', 'danger');
+          break;
+        case 'respawn':
+          this.scene.fx.floatText(ev.x, ev.y - 24, 'BACK IN THE FIGHT', 0x7dffb0);
+          break;
+        case 'workshop_hit':
+          break;
+        case 'strength':
+        case 'wave_start':
+        case 'wave_end':
+        case 'tech_unlocked':
+        case 'gameover':
+          break;
+        default:
+          break;
+      }
+    }
+  }
+}

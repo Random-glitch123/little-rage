@@ -1,0 +1,90 @@
+/** Shared tuning for the server-authoritative simulation and the client. */
+
+export const TICK_RATE = 30;
+export const TICK_DT = 1 / TICK_RATE;
+/** Clients receive snapshots at this rate; simulation still runs at 30 Hz. */
+export const SNAPSHOT_RATE = 20;
+
+export const WORLD_W = 3200;
+export const WORLD_H = 3200;
+export const TILE = 32;
+export const MAP_W = WORLD_W / TILE; // 100
+export const MAP_H = WORLD_H / TILE; // 100
+export const WORLD_CX = WORLD_W / 2;
+export const WORLD_CY = WORLD_H / 2;
+
+export const MAX_PLAYERS = 6;
+export const MAX_ZOMBIES_ALIVE = 600;
+export const MAX_TURRETS = 12;
+export const MAX_TURRETS_PER_PLAYER = 2;
+
+export const PLAYER_RADIUS = 15;
+export const BASE_SPEED = 255;
+export const PLAYER_MAX_HP = 150;
+export const PLAYER_REGEN_DELAY = 7;
+export const PLAYER_REGEN_RATE = 12;
+export const PLAYER_RESPAWN_TIME = 6;
+export const FRIENDLY_FIRE_MULT = 0.2;
+
+export const WEAPON = {
+  name: 'PTRS-41',
+  damage: 95,
+  rate: 1.55,
+  range: 1700,
+  magSize: 8,
+  reload: 1.9,
+  color: 0xffd27a,
+} as const;
+
+export const WORKSHOP_BASE_HP = 5000;
+export const WORKSHOP_HP_PER_LEVEL = 1000;
+export const WORKSHOP_MAX_LEVEL = 10;
+export const WORKSHOP_RADIUS = 82;
+export const WORKSHOP_INTERACT_RANGE = 190;
+
+export const FLASHLIGHT_RANGE = 560;
+export const FLASHLIGHT_SPREAD = Math.PI / 3;
+export const TOUCH_VISIBILITY = 118;
+export const WORKSHOP_LAMP_RADIUS = 720;
+export const TURRET_LAMP_RADIUS = 640;
+export const TURRET_LAMP_SPREAD = Math.PI / 3;
+
+export const STRENGTH_PER_MIN = 0.15;
+export const STRENGTH_CAP = 10;
+
+/** Resolved open questions: solo 0.8x, +0.15x per additional survivor. */
+export const DIFFICULTY_SOLO = 0.8;
+export const DIFFICULTY_PER_EXTRA_PLAYER = 0.15;
+
+export const START_SCRAP = 500;
+export const START_TECH_POINTS = 2;
+export const TECH_DROP_CHANCE = 0.05;
+export const TECH_DROP_CHANCE_SCAVENGER = 0.1;
+
+export const REPAIR_COST = 500;
+export const REPAIR_AMOUNT = 500;
+export const FIX_KIT_COST = 650;
+export const FIX_KIT_FRACTION = 0.2;
+export const WORKSHOP_UPGRADE_COST = 1500;
+export const TURRET_REPAIR_COST = 150;
+export const TURRET_REPAIR_FRACTION = 0.4;
+export const TURRET_REMOVE_REFUND = 0.35;
+
+export const WAVE_MIN = 5;
+export const WAVE_MAX = 50;
+export const WAVE_DEFAULT = 10;
+export const PREP_TIME = 12;
+export const INTERMISSION_TIME = 10;
+
+export const MAX_CHAT = 50;
+export const CHAT_MAX_LEN = 140;
+export const ROOM_CODE_LEN = 4;
+
+export const PLAYER_NAMES = [
+  '#ff5a4a',
+  '#ffb347',
+  '#7dffb0',
+  '#6fb8ff',
+  '#ff7fd0',
+  '#ffe08a',
+];

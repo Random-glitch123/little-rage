@@ -1,0 +1,1589 @@
+import {
+  BASE_SPEED,
+  FIX_KIT_COST,
+  FIX_KIT_FRACTION,
+  FLASHLIGHT_RANGE,
+  FLASHLIGHT_SPREAD,
+  FRIENDLY_FIRE_MULT,
+  MAX_TURRETS,
+  MAX_TURRETS_PER_PLAYER,
+  MAX_ZOMBIES_ALIVE,
+  PLAYER_MAX_HP,
+  PLAYER_REGEN_DELAY,
+  PLAYER_REGEN_RATE,
+  PLAYER_RESPAWN_TIME,
+  PLAYER_RADIUS,
+  PREP_TIME,
+  INTERMISSION_TIME,
+  REPAIR_AMOUNT,
+  REPAIR_COST,
+  START_SCRAP,
+  START_TECH_POINTS,
+  TILE,
+  TOUCH_VISIBILITY,
+  TURRET_LAMP_RADIUS,
+  TURRET_LAMP_SPREAD,
+  TURRET_REPAIR_COST,
+  TURRET_REPAIR_FRACTION,
+  TURRET_REMOVE_REFUND,
+  WAVE_DEFAULT,
+  WEAPON,
+  WORKSHOP_BASE_HP,
+  WORKSHOP_HP_PER_LEVEL,
+  WORKSHOP_INTERACT_RANGE,
+  WORKSHOP_LAMP_RADIUS,
+  WORKSHOP_MAX_LEVEL,
+  WORKSHOP_RADIUS,
+  WORKSHOP_UPGRADE_COST,
+  TECH_DROP_CHANCE,
+  TECH_DROP_CHANCE_SCAVENGER,
+} from '../config';
+import {
+  circleClearOfWalls,
+  collideCircle,
+  generateDungeon,
+  raycastWalls,
+  revealTiles,
+  serializeDungeon,
+  type Dungeon,
+} from '../dungeon';
+import {
+  TURRET_DEFS,
+  TURRET_HP,
+  TURRET_UPGRADE_MAX,
+  turretDamage,
+  turretFireRate,
+  turretRange,
+  turretUpgradeCost,
+} from '../turrets';
+import { TECH_MAP, techAvailable } from '../tech';
+import {
+  TIERS,
+  difficultyMultiplier,
+  endlessClusterRate,
+  pickTier,
+  strengthMultiplier,
+  waveSpawnDuration,
+  waveZombieCount,
+} from '../zombies';
+import type {
+  DungeonWire,
+  GameEvent,
+  GameMode,
+  InputState,
+  Phase,
+  PickupSnap,
+  PlayerSnap,
+  SimMode,
+  Snapshot,
+  TechState,
+  TurretSnap,
+  TurretType,
+  WorkshopSnap,
+  ZombieSnap,
+  ZombieTier,
+} from '../types';
+
+export interface SimPlayer {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  angle: number;
+  input: InputState;
+  hp: number;
+  scrap: number;
+  kills: number;
+  dead: boolean;
+  respawnAt: number;
+  invulnUntil: number;
+  lastDamageAt: number;
+  fireCd: number;
+  reloadT: number;
+  mag: number;
+  operatingTurret: number | null;
+}
+
+interface Zombie {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  tier: ZombieTier;
+  speed: number;
+  radius: number;
+  damage: number;
+  hit: number;
+  attackCd: number;
+  targetPlayer: string | null;
+  retarget: number;
+}
+
+interface Turret {
+  id: number;
+  owner: string;
+  type: TurretType;
+  x: number;
+  y: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  level: number;
+  fireCd: number;
+  operator: string | null;
+  targetId: number | null;
+  retarget: number;
+  firing: boolean;
+}
+
+interface TechPickup {
+  id: number;
+  x: number;
+  y: number;
+  ttl: number;
+}
+
+export interface GameOptions {
+  gameMode?: GameMode;
+  targetWaves?: number;
+  seed?: number;
+}
+
+const FLOW_CELL = TILE;
+const FLOW_COLS = 100;
+const FLOW_ROWS = 100;
+const FLOW_CELLS = FLOW_COLS * FLOW_ROWS;
+const BOID_CELL = 128;
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function d2(ax: number, ay: number, bx: number, by: number): number {
+  const dx = ax - bx;
+  const dy = ay - by;
+  return dx * dx + dy * dy;
+}
+
+function normAngle(a: number): number {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function angleDiff(a: number, b: number): number {
+  return Math.abs(normAngle(a - b));
+}
+
+function angleLerp(a: number, b: number, t: number): number {
+  return a + normAngle(b - a) * t;
+}
+
+function stepCircle(
+  ent: { x: number; y: number },
+  dx: number,
+  dy: number,
+  speed: number,
+  dt: number,
+): void {
+  ent.x += dx * speed * dt;
+  ent.y += dy * speed * dt;
+}
+
+export class GameSim {
+  mode: SimMode;
+  gameMode: GameMode;
+  map: Dungeon;
+  targetWaves: number;
+
+  t = 0;
+  tickCount = 0;
+  phase: Phase;
+  victory = false;
+  wave = 1;
+  waveTotal = 0;
+  waveSpawned = 0;
+  waveKilled = 0;
+  interLeft = 0;
+  spawnAcc = 0;
+  lastStrengthNotice = 100;
+
+  players = new Map<string, SimPlayer>();
+  zombies = new Map<number, Zombie>();
+  turrets = new Map<number, Turret>();
+  pickups: TechPickup[] = [];
+  events: GameEvent[] = [];
+
+  workshop: { x: number; y: number; hp: number; maxHp: number; level: number };
+  tech: TechState;
+
+  private zid = 1;
+  private tid = 1;
+  private pickupId = 1;
+
+  private walkable = new Uint8Array(FLOW_CELLS);
+  private flowWorkshop = new Int32Array(FLOW_CELLS);
+  private flowPlayers = new Int32Array(FLOW_CELLS);
+  private flowQueue = new Int32Array(FLOW_CELLS);
+  private flowTimer = 0;
+  private boidGrid = new Map<number, Zombie[]>();
+
+  constructor(
+    mode: SimMode,
+    roster: { id: string; name: string }[] = [],
+    options: GameOptions = {},
+  ) {
+    this.mode = mode;
+    this.gameMode = options.gameMode ?? 'wave';
+    this.targetWaves =
+      this.gameMode === 'wave'
+        ? clamp(Math.round(options.targetWaves ?? WAVE_DEFAULT), 5, 50)
+        : 0;
+    this.map = generateDungeon(options.seed ?? ((Math.random() * 0x7fffffff) | 0));
+    this.phase = this.gameMode === 'wave' ? 'prep' : 'active';
+    this.interLeft = this.gameMode === 'wave' ? PREP_TIME : 0;
+    this.wave = this.gameMode === 'wave' ? 1 : 0;
+    this.workshop = {
+      x: this.map.workshop.x,
+      y: this.map.workshop.y,
+      hp: WORKSHOP_BASE_HP,
+      maxHp: WORKSHOP_BASE_HP,
+      level: 1,
+    };
+    this.tech = {
+      points: START_TECH_POINTS + Math.max(0, roster.length - 1),
+      unlocked: ['core'],
+    };
+
+    for (let i = 0; i < FLOW_CELLS; i++) this.walkable[i] = this.map.tiles[i] ? 1 : 0;
+    this.rebuildFlow([], this.flowWorkshop);
+    for (const p of roster) this.addPlayer(p.id, p.name);
+    this.rebuildFlow(this.alivePlayers(), this.flowPlayers);
+  }
+
+  // ---------------------------------------------------------------- setup
+
+  addPlayer(id: string, name: string): SimPlayer {
+    const i = this.players.size;
+    const angle = i * 2.399963 + 0.4;
+    const pos = {
+      x: this.workshop.x + Math.cos(angle) * 118,
+      y: this.workshop.y + Math.sin(angle) * 118,
+    };
+    collideCircle(this.map, pos, PLAYER_RADIUS + 2);
+    const p: SimPlayer = {
+      id,
+      name: (name || 'Survivor').slice(0, 16),
+      x: pos.x,
+      y: pos.y,
+      angle: 0,
+      input: { moveX: 0, moveY: 0, angle: 0, fire: false },
+      hp: this.maxHpFor(null),
+      scrap: START_SCRAP,
+      kills: 0,
+      dead: false,
+      respawnAt: 0,
+      invulnUntil: this.t + 2,
+      lastDamageAt: this.t,
+      fireCd: 0,
+      reloadT: 0,
+      mag: WEAPON.magSize,
+      operatingTurret: null,
+    };
+    this.players.set(id, p);
+    return p;
+  }
+
+  removePlayer(id: string): void {
+    const p = this.players.get(id);
+    if (!p) return;
+    p.operatingTurret = null;
+    for (const t of this.turrets.values()) if (t.operator === id) t.operator = null;
+    this.players.delete(id);
+  }
+
+  setInput(id: string, input: InputState): void {
+    const p = this.players.get(id);
+    if (!p) return;
+    p.input.moveX = clamp(Number(input.moveX) || 0, -1, 1);
+    p.input.moveY = clamp(Number(input.moveY) || 0, -1, 1);
+    p.input.angle = Number(input.angle) || 0;
+    p.input.fire = Boolean(input.fire);
+  }
+
+  action(id: string, a: 'reload' | 'operate' | 'repair'): void {
+    const p = this.players.get(id);
+    if (!p || p.dead) return;
+    if (a === 'reload') this.beginReload(p);
+    else if (a === 'operate') this.toggleOperate(p);
+    else if (a === 'repair') this.repairNearest(p);
+  }
+
+  // ----------------------------------------------------------- tech effects
+
+  hasTech(id: string): boolean {
+    return this.tech.unlocked.includes(id);
+  }
+
+  maxHpFor(p: SimPlayer | null): number {
+    return PLAYER_MAX_HP + (this.hasTech('pl2') ? 25 : 0);
+  }
+
+  flashRadiusFor(_p: SimPlayer): number {
+    return FLASHLIGHT_RANGE * (this.hasTech('ut1') ? 1.25 : 1);
+  }
+
+  private speedFor(_p: SimPlayer): number {
+    return BASE_SPEED * (this.hasTech('pl2') ? 1.1 : 1);
+  }
+
+  private damageMult(): number {
+    return this.hasTech('pl1') ? 1.15 : 1;
+  }
+
+  private techDropChance(): number {
+    return this.hasTech('ut2') ? TECH_DROP_CHANCE_SCAVENGER : TECH_DROP_CHANCE;
+  }
+
+  private workshopLampRadius(): number {
+    return WORKSHOP_LAMP_RADIUS * (this.hasTech('ws3') ? 1.45 : 1);
+  }
+
+  private repairDiscount(): number {
+    return this.hasTech('ws2') ? 0.65 : 1;
+  }
+
+  unlockTech(playerId: string, nodeId: string): boolean {
+    const p = this.players.get(playerId);
+    const node = TECH_MAP[nodeId];
+    if (!p || !node || this.phase === 'gameover') return false;
+    if (this.hasTech(nodeId)) return false;
+    if (techAvailable(node, new Set(this.tech.unlocked)) === false) return false;
+    if (this.tech.points < node.cost) {
+      this.events.push({ k: 'deny', x: p.x, y: p.y });
+      return false;
+    }
+    this.tech.points -= node.cost;
+    this.tech.unlocked.push(nodeId);
+
+    if (nodeId === 'ws1' || nodeId === 'ws2') {
+      if (this.workshop.level < WORKSHOP_MAX_LEVEL) {
+        this.workshop.level++;
+        this.workshop.maxHp += WORKSHOP_HP_PER_LEVEL;
+        this.workshop.hp = Math.min(
+          this.workshop.maxHp,
+          this.workshop.hp + WORKSHOP_HP_PER_LEVEL,
+        );
+      }
+    }
+    if (nodeId === 'pl2') {
+      for (const other of this.players.values()) {
+        if (!other.dead) other.hp = Math.min(this.maxHpFor(other), other.hp + 25);
+      }
+    }
+    this.events.push({ k: 'tech_unlocked', node: nodeId });
+    return true;
+  }
+
+  // -------------------------------------------------------------- workshop
+
+  repairWorkshop(playerId: string, kind: 'repair' | 'fixkit' | 'upgrade'): void {
+    const p = this.players.get(playerId);
+    if (!p || p.dead) return;
+    if (d2(p.x, p.y, this.workshop.x, this.workshop.y) > WORKSHOP_INTERACT_RANGE ** 2) {
+      this.events.push({ k: 'deny', x: p.x, y: p.y });
+      return;
+    }
+    if (kind === 'repair') {
+      const cost = Math.round(REPAIR_COST * this.repairDiscount());
+      if (this.workshop.hp >= this.workshop.maxHp) return this.deny(p);
+      if (p.scrap < cost) return this.deny(p);
+      p.scrap -= cost;
+      this.workshop.hp = Math.min(this.workshop.maxHp, this.workshop.hp + REPAIR_AMOUNT);
+      this.events.push({ k: 'repair', x: this.workshop.x, y: this.workshop.y });
+      return;
+    }
+    if (kind === 'fixkit') {
+      if (this.workshop.hp >= this.workshop.maxHp) return this.deny(p);
+      if (p.scrap < FIX_KIT_COST) return this.deny(p);
+      p.scrap -= FIX_KIT_COST;
+      this.workshop.hp = Math.min(
+        this.workshop.maxHp,
+        this.workshop.hp + this.workshop.maxHp * FIX_KIT_FRACTION,
+      );
+      this.events.push({ k: 'repair', x: this.workshop.x, y: this.workshop.y });
+      return;
+    }
+    if (this.workshop.level >= WORKSHOP_MAX_LEVEL) return this.deny(p);
+    const cost = WORKSHOP_UPGRADE_COST * this.workshop.level;
+    if (p.scrap < cost) return this.deny(p);
+    p.scrap -= cost;
+    this.workshop.level++;
+    this.workshop.maxHp += WORKSHOP_HP_PER_LEVEL;
+    this.workshop.hp = Math.min(this.workshop.maxHp, this.workshop.hp + WORKSHOP_HP_PER_LEVEL);
+    this.events.push({ k: 'repair', x: this.workshop.x, y: this.workshop.y });
+  }
+
+  // ---------------------------------------------------------------- turrets
+
+  buildTurret(playerId: string, type: TurretType, x: number, y: number): boolean {
+    const p = this.players.get(playerId);
+    const def = TURRET_DEFS[type];
+    if (!p || !def || p.dead || this.phase === 'gameover') return false;
+    if (!this.hasTech(def.unlock)) {
+      this.deny(p);
+      return false;
+    }
+    if (this.turrets.size >= MAX_TURRETS) {
+      this.deny(p);
+      return false;
+    }
+    let owned = 0;
+    for (const t of this.turrets.values()) if (t.owner === playerId) owned++;
+    if (owned >= MAX_TURRETS_PER_PLAYER) {
+      this.deny(p);
+      return false;
+    }
+    if (d2(p.x, p.y, x, y) > 700 * 700) {
+      this.deny(p);
+      return false;
+    }
+    if (!circleClearOfWalls(this.map, x, y, 20)) {
+      this.deny(p);
+      return false;
+    }
+    if (d2(x, y, this.workshop.x, this.workshop.y) < (WORKSHOP_RADIUS + 34) ** 2) {
+      this.deny(p);
+      return false;
+    }
+    for (const t of this.turrets.values()) {
+      if (d2(x, y, t.x, t.y) < 52 * 52) {
+        this.deny(p);
+        return false;
+      }
+    }
+    if (p.scrap < def.cost) {
+      this.deny(p);
+      return false;
+    }
+    p.scrap -= def.cost;
+    const angle = Math.atan2(y - p.y, x - p.x);
+    const turret: Turret = {
+      id: this.tid++,
+      owner: p.id,
+      type,
+      x,
+      y,
+      angle,
+      hp: TURRET_HP,
+      maxHp: TURRET_HP,
+      level: 0,
+      fireCd: 0,
+      operator: null,
+      targetId: null,
+      retarget: 0,
+      firing: false,
+    };
+    this.turrets.set(turret.id, turret);
+    this.events.push({ k: 'build', x, y, type });
+    return true;
+  }
+
+  upgradeTurret(playerId: string, turretId: number): void {
+    const p = this.players.get(playerId);
+    const t = this.turrets.get(turretId);
+    if (!p || !t || p.dead) return;
+    if (d2(p.x, p.y, t.x, t.y) > 130 * 130) return this.deny(p);
+    if (t.level >= TURRET_UPGRADE_MAX) return this.deny(p);
+    const def = TURRET_DEFS[t.type];
+    const cost = turretUpgradeCost(t.type, t.level);
+    if (p.scrap < cost) return this.deny(p);
+    p.scrap -= cost;
+    t.level++;
+    t.maxHp += 100;
+    t.hp = Math.min(t.maxHp, t.hp + 100);
+    this.events.push({ k: 'build', x: t.x, y: t.y, type: t.type });
+    void def;
+  }
+
+  removeTurret(playerId: string, turretId: number): void {
+    const p = this.players.get(playerId);
+    const t = this.turrets.get(turretId);
+    if (!p || !t) return;
+    if (d2(p.x, p.y, t.x, t.y) > 150 * 150) return this.deny(p);
+    const refund = Math.round(TURRET_DEFS[t.type].cost * TURRET_REMOVE_REFUND);
+    p.scrap += refund;
+    this.clearOperator(t);
+    this.turrets.delete(t.id);
+    this.events.push({ k: 'repair', x: t.x, y: t.y });
+  }
+
+  private toggleOperate(p: SimPlayer): void {
+    if (p.operatingTurret !== null) {
+      const t = this.turrets.get(p.operatingTurret);
+      if (t) this.clearOperator(t);
+      p.operatingTurret = null;
+      return;
+    }
+    let best: Turret | null = null;
+    let bd = 120 * 120;
+    for (const t of this.turrets.values()) {
+      if (TURRET_DEFS[t.type].category !== 'manual') continue;
+      if (t.operator && t.operator !== p.id) continue;
+      const d = d2(p.x, p.y, t.x, t.y);
+      if (d < bd) {
+        bd = d;
+        best = t;
+      }
+    }
+    if (!best) return this.deny(p);
+    best.operator = p.id;
+    p.operatingTurret = best.id;
+  }
+
+  private clearOperator(t: Turret): void {
+    if (t.operator) {
+      const op = this.players.get(t.operator);
+      if (op && op.operatingTurret === t.id) op.operatingTurret = null;
+    }
+    t.operator = null;
+  }
+
+  private repairNearest(p: SimPlayer): void {
+    if (d2(p.x, p.y, this.workshop.x, this.workshop.y) <= WORKSHOP_INTERACT_RANGE ** 2) {
+      this.repairWorkshop(p.id, 'repair');
+      return;
+    }
+    let best: Turret | null = null;
+    let bd = 130 * 130;
+    for (const t of this.turrets.values()) {
+      if (t.hp >= t.maxHp) continue;
+      const d = d2(p.x, p.y, t.x, t.y);
+      if (d < bd) {
+        bd = d;
+        best = t;
+      }
+    }
+    if (!best) return this.deny(p);
+    if (p.scrap < TURRET_REPAIR_COST) return this.deny(p);
+    p.scrap -= TURRET_REPAIR_COST;
+    best.hp = Math.min(best.maxHp, best.hp + best.maxHp * TURRET_REPAIR_FRACTION);
+    this.events.push({ k: 'repair', x: best.x, y: best.y });
+  }
+
+  // ------------------------------------------------------------------- tick
+
+  tick(dt: number): void {
+    this.t += dt;
+    this.tickCount++;
+    this.events = [];
+
+    const pct = Math.round(strengthMultiplier(this.t) * 100);
+    while (this.lastStrengthNotice + 25 <= pct) {
+      this.lastStrengthNotice += 25;
+      this.events.push({
+        k: 'strength',
+        percent: this.lastStrengthNotice,
+        mult: strengthMultiplier(this.t),
+      });
+    }
+
+    if (this.phase === 'gameover') {
+      this.decayPickups(dt);
+      return;
+    }
+
+    this.updateMode(dt);
+    for (const p of this.players.values()) this.updatePlayer(p, dt);
+    this.updateTurrets(dt);
+    this.updateZombies(dt);
+    this.decayPickups(dt);
+
+    if (this.workshop.hp <= 0) {
+      this.workshop.hp = 0;
+      this.finishGame(false);
+    }
+  }
+
+  private updateMode(dt: number): void {
+    if (this.gameMode === 'wave') {
+      if (this.phase === 'prep' || this.phase === 'intermission') {
+        this.interLeft -= dt;
+        if (this.interLeft <= 0) this.startWave();
+        return;
+      }
+      if (this.phase !== 'active') return;
+
+      if (this.waveSpawned < this.waveTotal) {
+        const duration = waveSpawnDuration(this.wave);
+        this.spawnAcc += dt * (this.waveTotal / duration);
+        while (this.spawnAcc >= 1 && this.waveSpawned < this.waveTotal) {
+          this.spawnAcc -= 1;
+          if (this.zombies.size >= MAX_ZOMBIES_ALIVE) break;
+          this.spawnOne();
+          this.waveSpawned++;
+        }
+      }
+      if (this.waveSpawned >= this.waveTotal && this.zombies.size === 0) {
+        this.finishWave();
+      }
+      return;
+    }
+
+    if (this.phase !== 'active') return;
+    this.spawnAcc += dt * endlessClusterRate(this.t, this.players.size);
+    while (this.spawnAcc >= 1 && this.zombies.size < MAX_ZOMBIES_ALIVE) {
+      this.spawnAcc -= 1;
+      const zone = Math.floor(Math.random() * Math.max(1, this.map.spawns.length));
+      const cluster = 4 + Math.floor(Math.random() * 4) + Math.min(4, Math.floor(strengthMultiplier(this.t)));
+      for (let i = 0; i < cluster && this.zombies.size < MAX_ZOMBIES_ALIVE; i++) {
+        this.spawnOne(zone, 160);
+      }
+    }
+  }
+
+  private startWave(): void {
+    this.phase = 'active';
+    this.waveTotal = waveZombieCount(this.wave, Math.max(1, this.players.size));
+    this.waveSpawned = 0;
+    this.waveKilled = 0;
+    this.spawnAcc = 0;
+    this.events.push({ k: 'wave_start', wave: this.wave, total: this.waveTotal });
+  }
+
+  private finishWave(): void {
+    this.events.push({ k: 'wave_end', wave: this.wave });
+    if (this.wave >= this.targetWaves) {
+      this.finishGame(true);
+      return;
+    }
+    this.wave++;
+    this.phase = 'intermission';
+    this.interLeft = INTERMISSION_TIME;
+  }
+
+  private finishGame(victory: boolean): void {
+    if (this.phase === 'gameover') return;
+    this.phase = 'gameover';
+    this.victory = victory;
+    for (const p of this.players.values()) {
+      if (p.operatingTurret !== null) {
+        const t = this.turrets.get(p.operatingTurret);
+        if (t) this.clearOperator(t);
+      }
+      p.operatingTurret = null;
+    }
+    this.events.push({ k: 'gameover', victory });
+  }
+
+  // ---------------------------------------------------------------- players
+
+  private updatePlayer(p: SimPlayer, dt: number): void {
+    if (p.dead) {
+      if (this.t >= p.respawnAt) {
+        const pos = {
+          x: this.workshop.x + Math.cos(Math.random() * Math.PI * 2) * 105,
+          y: this.workshop.y + Math.sin(Math.random() * Math.PI * 2) * 105,
+        };
+        collideCircle(this.map, pos, PLAYER_RADIUS + 2);
+        p.x = pos.x;
+        p.y = pos.y;
+        p.hp = this.maxHpFor(p);
+        p.dead = false;
+        p.invulnUntil = this.t + 2.5;
+        p.reloadT = 0;
+        p.mag = WEAPON.magSize;
+        this.events.push({ k: 'respawn', x: p.x, y: p.y, p: p.id });
+      }
+      return;
+    }
+
+    const opTurret =
+      p.operatingTurret !== null ? this.turrets.get(p.operatingTurret) ?? null : null;
+    if (p.operatingTurret !== null && (!opTurret || opTurret.operator !== p.id)) {
+      p.operatingTurret = null;
+    }
+
+    if (p.operatingTurret !== null && opTurret) {
+      opTurret.angle = p.input.angle;
+      p.angle = p.input.angle;
+    } else {
+      let mx = p.input.moveX;
+      let my = p.input.moveY;
+      const len = Math.hypot(mx, my);
+      if (len > 1) {
+        mx /= len;
+        my /= len;
+      }
+      stepCircle(p, mx, my, this.speedFor(p), dt);
+      collideCircle(this.map, p, PLAYER_RADIUS);
+      p.angle = p.input.angle;
+    }
+
+    if (p.reloadT > 0) {
+      p.reloadT -= dt;
+      if (p.reloadT <= 0) {
+        p.reloadT = 0;
+        p.mag = WEAPON.magSize;
+      }
+    }
+
+    p.fireCd -= dt;
+    if (
+      p.input.fire &&
+      !p.dead &&
+      p.operatingTurret === null &&
+      p.reloadT <= 0 &&
+      p.fireCd <= 0
+    ) {
+      if (p.mag > 0) this.shoot(p);
+      else this.beginReload(p);
+    }
+
+    if (this.t - p.lastDamageAt > PLAYER_REGEN_DELAY && p.hp < this.maxHpFor(p)) {
+      p.hp = Math.min(this.maxHpFor(p), p.hp + PLAYER_REGEN_RATE * dt);
+    }
+  }
+
+  private beginReload(p: SimPlayer): void {
+    if (p.reloadT > 0 || p.mag >= WEAPON.magSize) return;
+    p.reloadT = WEAPON.reload;
+  }
+
+  private shoot(p: SimPlayer): void {
+    p.fireCd = 1 / WEAPON.rate;
+    p.mag--;
+    const dx = Math.cos(p.angle);
+    const dy = Math.sin(p.angle);
+    const wall = raycastWalls(this.map, p.x, p.y, dx, dy, WEAPON.range);
+    const zHit = this.rayZombie(p.x, p.y, dx, dy, wall ?? WEAPON.range);
+    const pHit = this.rayPlayer(p.x, p.y, dx, dy, wall ?? WEAPON.range, p.id);
+    let end = wall ?? WEAPON.range;
+    let target: Zombie | null = null;
+    let friendly: SimPlayer | null = null;
+    if (zHit && zHit.dist < end) {
+      end = zHit.dist;
+      target = zHit.zombie;
+    }
+    if (pHit && pHit.dist < end) {
+      end = pHit.dist;
+      target = null;
+      friendly = pHit.player;
+    }
+    const ex = p.x + dx * end;
+    const ey = p.y + dy * end;
+    this.events.push({
+      k: 'shot',
+      x: p.x,
+      y: p.y,
+      x2: ex,
+      y2: ey,
+      color: WEAPON.color,
+      p: p.id,
+      t: 0,
+    });
+
+    if (friendly) {
+      this.damagePlayer(friendly, WEAPON.damage * this.damageMult() * FRIENDLY_FIRE_MULT, p.id);
+      this.events.push({ k: 'friendly', x: ex, y: ey, p: p.id, target: friendly.id });
+      return;
+    }
+    if (target) {
+      this.damageZombie(target, WEAPON.damage * this.damageMult(), p.id);
+      this.events.push({ k: 'hit', x: ex, y: ey });
+    }
+  }
+
+  private rayZombie(
+    px: number,
+    py: number,
+    dx: number,
+    dy: number,
+    range: number,
+    exclude?: number,
+  ): { zombie: Zombie; dist: number } | null {
+    let best: { zombie: Zombie; dist: number } | null = null;
+    for (const z of this.zombies.values()) {
+      if (z.id === exclude) continue;
+      const ox = z.x - px;
+      const oy = z.y - py;
+      const t = ox * dx + oy * dy;
+      if (t < 0 || t > range) continue;
+      const cx = px + dx * t;
+      const cy = py + dy * t;
+      const rr = z.radius + 5;
+      if ((z.x - cx) ** 2 + (z.y - cy) ** 2 <= rr * rr) {
+        if (!best || t < best.dist) best = { zombie: z, dist: t };
+      }
+    }
+    return best;
+  }
+
+  private rayPlayer(
+    px: number,
+    py: number,
+    dx: number,
+    dy: number,
+    range: number,
+    ownerId: string,
+  ): { player: SimPlayer; dist: number } | null {
+    let best: { player: SimPlayer; dist: number } | null = null;
+    for (const p of this.players.values()) {
+      if (p.id === ownerId || p.dead) continue;
+      const ox = p.x - px;
+      const oy = p.y - py;
+      const t = ox * dx + oy * dy;
+      if (t < 0 || t > range) continue;
+      const cx = px + dx * t;
+      const cy = py + dy * t;
+      const rr = PLAYER_RADIUS + 6;
+      if ((p.x - cx) ** 2 + (p.y - cy) ** 2 <= rr * rr) {
+        if (!best || t < best.dist) best = { player: p, dist: t };
+      }
+    }
+    return best;
+  }
+
+  private damagePlayer(p: SimPlayer, dmg: number, sourceId?: string): void {
+    if (p.dead || this.t < p.invulnUntil) return;
+    p.hp -= dmg;
+    p.lastDamageAt = this.t;
+    if (p.hp <= 0) {
+      p.hp = 0;
+      p.dead = true;
+      p.respawnAt = this.t + PLAYER_RESPAWN_TIME;
+      if (p.operatingTurret !== null) {
+        const t = this.turrets.get(p.operatingTurret);
+        if (t) this.clearOperator(t);
+      }
+      p.operatingTurret = null;
+      this.events.push({ k: 'down', x: p.x, y: p.y, p: p.id });
+      void sourceId;
+    }
+  }
+
+  // -------------------------------------------------------------- zombies
+
+  private spawnOne(zoneOverride?: number, spread = 55): void {
+    if (this.zombies.size >= MAX_ZOMBIES_ALIVE) return;
+    if (!this.map.spawns.length) return;
+    const zoneIndex = zoneOverride ?? Math.floor(Math.random() * this.map.spawns.length);
+    const zone = this.map.spawns[zoneIndex % this.map.spawns.length];
+    let x = zone.x;
+    let y = zone.y;
+    for (let i = 0; i < 12; i++) {
+      const tx = zone.x + (Math.random() * 2 - 1) * spread;
+      const ty = zone.y + (Math.random() * 2 - 1) * spread;
+      if (circleClearOfWalls(this.map, tx, ty, 14)) {
+        x = tx;
+        y = ty;
+        break;
+      }
+    }
+    const mult = strengthMultiplier(this.t);
+    const diff = difficultyMultiplier(this.players.size);
+    const progress = this.gameMode === 'wave' ? this.wave : this.t / 45;
+    const tier = pickTier(progress, Math.random);
+    const def = TIERS[tier];
+    const z: Zombie = {
+      id: this.zid++,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      angle: Math.random() * Math.PI * 2,
+      hp: def.hp * mult * diff,
+      maxHp: def.hp * mult * diff,
+      tier,
+      speed: def.speed * Math.min(2.6, mult),
+      radius: def.radius,
+      damage: def.damage * mult * diff,
+      hit: 0,
+      attackCd: 0,
+      targetPlayer: null,
+      retarget: 0,
+    };
+    this.zombies.set(z.id, z);
+  }
+
+  private updateZombies(dt: number): void {
+    this.rebuildBoidGrid();
+    this.flowTimer -= dt;
+    if (this.flowTimer <= 0) {
+      this.flowTimer = 0.25;
+      this.rebuildFlow([], this.flowWorkshop);
+      this.rebuildFlow(this.alivePlayers(), this.flowPlayers);
+    }
+
+    for (const z of Array.from(this.zombies.values())) {
+      if (z.hp <= 0) continue;
+      z.hit = Math.max(0, z.hit - dt);
+      z.attackCd -= dt;
+      z.retarget -= dt;
+
+      if (z.retarget <= 0) {
+        z.retarget = 0.35 + Math.random() * 0.3;
+        this.chooseZombieTarget(z);
+      }
+
+      const targetPlayer = z.targetPlayer ? this.players.get(z.targetPlayer) : undefined;
+      const targetIsPlayer = !!targetPlayer && !targetPlayer.dead;
+      const tx = targetIsPlayer ? targetPlayer!.x : this.workshop.x;
+      const ty = targetIsPlayer ? targetPlayer!.y : this.workshop.y;
+      const targetDist = Math.hypot(tx - z.x, ty - z.y);
+
+      // Zombies smash any turret in reach before moving on.
+      const turret = this.nearestTurret(z);
+      const playerRange = PLAYER_RADIUS + z.radius + 6;
+      const workshopRange = WORKSHOP_RADIUS + z.radius + 8;
+      const turretRange = 20 + z.radius + 8;
+
+      let attacked = false;
+      if (turret && Math.hypot(turret.x - z.x, turret.y - z.y) <= turretRange) {
+        attacked = true;
+        if (z.attackCd <= 0) {
+          z.attackCd = 0.85;
+          turret.hp -= z.damage * 0.55;
+          this.events.push({ k: 'hit', x: turret.x, y: turret.y });
+          if (turret.hp <= 0) {
+            this.clearOperator(turret);
+            this.turrets.delete(turret.id);
+            this.events.push({ k: 'build', x: turret.x, y: turret.y, type: turret.type });
+          }
+        }
+      } else if (targetIsPlayer && targetDist <= playerRange) {
+        attacked = true;
+        if (z.attackCd <= 0) {
+          z.attackCd = 0.9;
+          this.damagePlayer(targetPlayer!, z.damage);
+        }
+      } else if (!targetIsPlayer && targetDist <= workshopRange) {
+        attacked = true;
+        if (z.attackCd <= 0) {
+          z.attackCd = 0.9;
+          this.workshop.hp -= z.damage * 0.85;
+          this.events.push({ k: 'workshop_hit', hp: this.workshop.hp });
+        }
+      }
+
+      if (attacked) {
+        z.vx *= 0.7;
+        z.vy *= 0.7;
+        continue;
+      }
+
+      let dirX = 0;
+      let dirY = 0;
+      if (targetDist < 150) {
+        dirX = (tx - z.x) / (targetDist || 1);
+        dirY = (ty - z.y) / (targetDist || 1);
+      } else {
+        const dir = this.flowDirection(
+          z.x,
+          z.y,
+          targetIsPlayer ? this.flowPlayers : this.flowWorkshop,
+        );
+        if (dir) {
+          dirX = dir.x;
+          dirY = dir.y;
+        } else {
+          dirX = (tx - z.x) / (targetDist || 1);
+          dirY = (ty - z.y) / (targetDist || 1);
+        }
+      }
+
+      const boid = this.boidSteer(z);
+      let mx = dirX + boid.x;
+      let my = dirY + boid.y;
+      const ml = Math.hypot(mx, my);
+      if (ml > 0.0001) {
+        mx /= ml;
+        my /= ml;
+      }
+      const blend = Math.min(1, dt * 7);
+      z.vx += (mx * z.speed - z.vx) * blend;
+      z.vy += (my * z.speed - z.vy) * blend;
+      stepCircle(z, z.vx / (z.speed || 1), z.vy / (z.speed || 1), z.speed, dt);
+      collideCircle(this.map, z, z.radius);
+
+      const wdx = z.x - this.workshop.x;
+      const wdy = z.y - this.workshop.y;
+      const wd = Math.hypot(wdx, wdy);
+      const minW = WORKSHOP_RADIUS + z.radius;
+      if (wd < minW && wd > 0.001) {
+        z.x = this.workshop.x + (wdx / wd) * minW;
+        z.y = this.workshop.y + (wdy / wd) * minW;
+      }
+      if (Math.abs(z.vx) + Math.abs(z.vy) > 4) z.angle = Math.atan2(z.vy, z.vx);
+    }
+  }
+
+  private chooseZombieTarget(z: Zombie): void {
+    let best: SimPlayer | null = null;
+    let bd = 900 * 900;
+    for (const p of this.players.values()) {
+      if (p.dead) continue;
+      const d = d2(z.x, z.y, p.x, p.y);
+      if (d < bd) {
+        bd = d;
+        best = p;
+      }
+    }
+    z.targetPlayer = best ? best.id : null;
+  }
+
+  private nearestTurret(z: Zombie): Turret | null {
+    let best: Turret | null = null;
+    let bd = 70 * 70;
+    for (const t of this.turrets.values()) {
+      const d = d2(z.x, z.y, t.x, t.y);
+      if (d < bd) {
+        bd = d;
+        best = t;
+      }
+    }
+    return best;
+  }
+
+  private rebuildBoidGrid(): void {
+    this.boidGrid.clear();
+    for (const z of this.zombies.values()) {
+      const key = this.boidKey(z.x, z.y);
+      let list = this.boidGrid.get(key);
+      if (!list) {
+        list = [];
+        this.boidGrid.set(key, list);
+      }
+      list.push(z);
+    }
+  }
+
+  private boidKey(x: number, y: number): number {
+    return ((Math.floor(x / BOID_CELL) + 1) << 12) | (Math.floor(y / BOID_CELL) + 1);
+  }
+
+  private boidSteer(z: Zombie): { x: number; y: number } {
+    const cx = Math.floor(z.x / BOID_CELL);
+    const cy = Math.floor(z.y / BOID_CELL);
+    let sepx = 0;
+    let sepy = 0;
+    let aliX = 0;
+    let aliY = 0;
+    let cohX = 0;
+    let cohY = 0;
+    let count = 0;
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const list = this.boidGrid.get(((cx + ox + 1) << 12) | (cy + oy + 1));
+        if (!list) continue;
+        for (const other of list) {
+          if (other === z) continue;
+          const dx = z.x - other.x;
+          const dy = z.y - other.y;
+          const dd = dx * dx + dy * dy;
+          const min = (z.radius + other.radius + 12) ** 2;
+          if (dd < min && dd > 0.001) {
+            const inv = 1 / Math.sqrt(dd);
+            sepx += dx * inv;
+            sepy += dy * inv;
+          }
+          if (dd < 160 * 160) {
+            aliX += other.vx;
+            aliY += other.vy;
+            cohX += other.x;
+            cohY += other.y;
+            count++;
+          }
+          if (count >= 14) break;
+        }
+      }
+    }
+    if (count > 0) {
+      aliX = aliX / count / 180;
+      aliY = aliY / count / 180;
+      cohX = (cohX / count - z.x) / 260;
+      cohY = (cohY / count - z.y) / 260;
+    }
+    return {
+      x: sepx * 0.85 + aliX * 0.15 + cohX * 0.08,
+      y: sepy * 0.85 + aliY * 0.15 + cohY * 0.08,
+    };
+  }
+
+  private damageZombie(z: Zombie, dmg: number, ownerId?: string): void {
+    if (z.hp <= 0) return;
+    z.hp -= dmg;
+    z.hit = 0.13;
+    if (z.hp <= 0) this.killZombie(z, ownerId);
+  }
+
+  private killZombie(z: Zombie, ownerId?: string): void {
+    if (!this.zombies.delete(z.id)) return;
+    const def = TIERS[z.tier];
+    const owner = ownerId ? this.players.get(ownerId) : undefined;
+    if (owner) {
+      owner.kills++;
+      owner.scrap += def.scrap;
+    }
+    this.waveKilled++;
+    this.events.push({
+      k: 'kill',
+      x: z.x,
+      y: z.y,
+      tier: z.tier,
+      p: ownerId,
+      pts: def.scrap,
+    });
+    if (Math.random() < this.techDropChance()) {
+      this.pickups.push({ id: this.pickupId++, x: z.x, y: z.y, ttl: 30 });
+      if (this.pickups.length > 30) this.pickups.shift();
+    }
+  }
+
+  private decayPickups(dt: number): void {
+    for (const pu of this.pickups) {
+      pu.ttl -= dt;
+      for (const p of this.players.values()) {
+        if (p.dead) continue;
+        if (d2(p.x, p.y, pu.x, pu.y) < 44 * 44) {
+          this.tech.points += 1;
+          pu.ttl = -1;
+          this.events.push({ k: 'pickup', x: pu.x, y: pu.y });
+          break;
+        }
+      }
+    }
+    this.pickups = this.pickups.filter((pu) => pu.ttl > 0);
+  }
+
+  // -------------------------------------------------------------- turrets
+
+  private updateTurrets(dt: number): void {
+    for (const t of Array.from(this.turrets.values())) {
+      t.firing = false;
+      t.fireCd -= dt;
+      const def = TURRET_DEFS[t.type];
+      if (def.category === 'manual') {
+        const op = t.operator ? this.players.get(t.operator) : undefined;
+        if (!op || op.dead) {
+          this.clearOperator(t);
+          continue;
+        }
+        t.angle = op.angle;
+        if (op.input.fire && t.fireCd <= 0) this.turretShoot(t, null);
+      } else {
+        t.retarget -= dt;
+        if (t.retarget <= 0) {
+          t.retarget = 0.12;
+          const target = this.nearestTurretTarget(t);
+          t.targetId = target ? target.id : null;
+        }
+        const target = t.targetId !== null ? this.zombies.get(t.targetId) : undefined;
+        if (target && target.hp > 0) {
+          const desired = Math.atan2(target.y - t.y, target.x - t.x);
+          t.angle = angleLerp(t.angle, desired, Math.min(1, dt * 6));
+          if (angleDiff(t.angle, desired) < 0.16 && t.fireCd <= 0) {
+            this.turretShoot(t, target);
+          }
+        }
+      }
+    }
+  }
+
+  private nearestTurretTarget(t: Turret): Zombie | null {
+    const range = turretRange(TURRET_DEFS[t.type], t.level);
+    const dx = Math.cos(t.angle);
+    const dy = Math.sin(t.angle);
+    let best: Zombie | null = null;
+    let bd = range * range;
+    for (const z of this.zombies.values()) {
+      const d = d2(t.x, t.y, z.x, z.y);
+      if (d >= bd) continue;
+      const dist = Math.sqrt(d);
+      const wall = raycastWalls(this.map, t.x, t.y, (z.x - t.x) / dist, (z.y - t.y) / dist, dist);
+      if (wall !== null && wall < dist - 2) continue;
+      bd = d;
+      best = z;
+    }
+    void dx;
+    void dy;
+    return best;
+  }
+
+  private turretShoot(t: Turret, autoTarget: Zombie | null): void {
+    const def = TURRET_DEFS[t.type];
+    const level = t.level;
+    const damage = turretDamage(def, level);
+    const range = turretRange(def, level);
+    t.fireCd = 1 / turretFireRate(def, level);
+    t.firing = true;
+    const dx = Math.cos(t.angle);
+    const dy = Math.sin(t.angle);
+    const wall = raycastWalls(this.map, t.x, t.y, dx, dy, range);
+
+    if (def.projectile === 'bullet') {
+      const zHit = autoTarget
+        ? { zombie: autoTarget, dist: Math.hypot(autoTarget.x - t.x, autoTarget.y - t.y) }
+        : this.rayZombie(t.x, t.y, dx, dy, wall ?? range);
+      let end = wall ?? range;
+      let target = zHit && zHit.dist < end ? zHit.zombie : null;
+      let friendly: SimPlayer | null = null;
+      if (def.category === 'manual') {
+        const pHit = this.rayPlayer(t.x, t.y, dx, dy, end, t.owner);
+        if (pHit && pHit.dist < end) {
+          end = pHit.dist;
+          target = null;
+          friendly = pHit.player;
+        }
+      }
+      if (zHit) end = Math.min(end, zHit.dist);
+      const ex = t.x + dx * end;
+      const ey = t.y + dy * end;
+      this.events.push({
+        k: 'turret_shot',
+        x: t.x,
+        y: t.y,
+        x2: ex,
+        y2: ey,
+        color: def.color,
+        type: t.type,
+      });
+      if (friendly) {
+        this.damagePlayer(friendly, damage * FRIENDLY_FIRE_MULT, t.owner);
+        this.events.push({ k: 'friendly', x: ex, y: ey, p: t.owner, target: friendly.id });
+      } else if (target) {
+        this.damageZombie(target, damage, t.owner);
+        this.events.push({ k: 'hit', x: ex, y: ey });
+      }
+      return;
+    }
+
+    if (def.projectile === 'flame') {
+      const zHit = autoTarget
+        ? { zombie: autoTarget, dist: Math.hypot(autoTarget.x - t.x, autoTarget.y - t.y) }
+        : this.rayZombie(t.x, t.y, dx, dy, wall ?? range);
+      let end = wall ?? range;
+      if (zHit) end = Math.min(end, zHit.dist);
+      const ix = t.x + dx * end;
+      const iy = t.y + dy * end;
+      const radius = def.splash ?? 55;
+      this.events.push({ k: 'flame', x: ix, y: iy, radius });
+      const r2 = radius * radius;
+      for (const z of Array.from(this.zombies.values())) {
+        if (d2(ix, iy, z.x, z.y) <= r2) this.damageZombie(z, damage, t.owner);
+      }
+      if (def.category === 'manual') {
+        for (const p of this.players.values()) {
+          if (p.dead || p.id === t.owner) continue;
+          if (d2(ix, iy, p.x, p.y) <= r2) {
+            this.damagePlayer(p, damage * FRIENDLY_FIRE_MULT, t.owner);
+            this.events.push({ k: 'friendly', x: p.x, y: p.y, p: t.owner, target: p.id });
+          }
+        }
+      }
+      return;
+    }
+
+    // Arc: primary target then chain to nearby zombies.
+    const zHit = autoTarget
+      ? { zombie: autoTarget, dist: Math.hypot(autoTarget.x - t.x, autoTarget.y - t.y) }
+      : this.rayZombie(t.x, t.y, dx, dy, wall ?? range);
+    if (!zHit || zHit.dist > (wall ?? range)) {
+      this.events.push({
+        k: 'turret_shot',
+        x: t.x,
+        y: t.y,
+        x2: t.x + dx * (wall ?? range),
+        y2: t.y + dy * (wall ?? range),
+        color: def.color,
+        type: t.type,
+      });
+      return;
+    }
+    let current = zHit.zombie;
+    let sx = t.x;
+    let sy = t.y;
+    const hit = new Set<number>();
+    let jumps = 0;
+    let dmg = damage;
+    while (current && jumps < 3) {
+      hit.add(current.id);
+      this.events.push({ k: 'arc', x1: sx, y1: sy, x2: current.x, y2: current.y });
+      this.damageZombie(current, dmg, t.owner);
+      this.events.push({ k: 'hit', x: current.x, y: current.y });
+      sx = current.x;
+      sy = current.y;
+      dmg *= 0.7;
+      jumps++;
+      let next: Zombie | null = null;
+      let nd = (def.chain ?? 70) ** 2;
+      for (const z of this.zombies.values()) {
+        if (hit.has(z.id) || z.hp <= 0) continue;
+        const d = d2(sx, sy, z.x, z.y);
+        if (d < nd) {
+          nd = d;
+          next = z;
+        }
+      }
+      current = next ?? (null as unknown as Zombie);
+    }
+  }
+
+  // ----------------------------------------------------------- flow field
+
+  private alivePlayers(): SimPlayer[] {
+    return Array.from(this.players.values()).filter((p) => !p.dead);
+  }
+
+  private rebuildFlow(targets: SimPlayer[], dist: Int32Array): void {
+    const queue = this.flowQueue;
+    dist.fill(-1);
+    let head = 0;
+    let tail = 0;
+    const sources: { x: number; y: number }[] =
+      targets.length > 0 ? targets : [{ x: this.workshop.x, y: this.workshop.y }];
+    for (const p of sources) {
+      const cx = clamp(Math.floor(p.x / FLOW_CELL), 0, FLOW_COLS - 1);
+      const cy = clamp(Math.floor(p.y / FLOW_CELL), 0, FLOW_ROWS - 1);
+      let best = -1;
+      let bestD = Infinity;
+      for (let oy = -2; oy <= 2; oy++) {
+        for (let ox = -2; ox <= 2; ox++) {
+          const nx = cx + ox;
+          const ny = cy + oy;
+          if (nx < 0 || ny < 0 || nx >= FLOW_COLS || ny >= FLOW_ROWS) continue;
+          const idx = ny * FLOW_COLS + nx;
+          if (!this.walkable[idx]) continue;
+          const d = d2(p.x, p.y, nx * TILE + TILE / 2, ny * TILE + TILE / 2);
+          if (d < bestD) {
+            bestD = d;
+            best = idx;
+          }
+        }
+      }
+      if (best >= 0 && dist[best] < 0) {
+        dist[best] = 0;
+        queue[tail++] = best;
+      }
+    }
+
+    while (head < tail) {
+      const idx = queue[head++];
+      const cx = idx % FLOW_COLS;
+      const cy = (idx / FLOW_COLS) | 0;
+      const nd = dist[idx] + 1;
+      for (let oy = -1; oy <= 1; oy++) {
+        for (let ox = -1; ox <= 1; ox++) {
+          if (!ox && !oy) continue;
+          const nx = cx + ox;
+          const ny = cy + oy;
+          if (nx < 0 || ny < 0 || nx >= FLOW_COLS || ny >= FLOW_ROWS) continue;
+          const nidx = ny * FLOW_COLS + nx;
+          if (!this.walkable[nidx] || dist[nidx] >= 0) continue;
+          if (ox !== 0 && oy !== 0) {
+            if (!this.walkable[cy * FLOW_COLS + nx] || !this.walkable[ny * FLOW_COLS + cx]) continue;
+          }
+          dist[nidx] = nd;
+          queue[tail++] = nidx;
+        }
+      }
+    }
+  }
+
+  private flowDirection(x: number, y: number, dist: Int32Array): { x: number; y: number } | null {
+    const cx = Math.floor(x / FLOW_CELL);
+    const cy = Math.floor(y / FLOW_CELL);
+    if (cx < 0 || cy < 0 || cx >= FLOW_COLS || cy >= FLOW_ROWS) return null;
+    const here = cy * FLOW_COLS + cx;
+    let bestD = this.walkable[here] ? dist[here] : -1;
+    let bestX = 0;
+    let bestY = 0;
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        if (!ox && !oy) continue;
+        const nx = cx + ox;
+        const ny = cy + oy;
+        if (nx < 0 || ny < 0 || nx >= FLOW_COLS || ny >= FLOW_ROWS) continue;
+        const idx = ny * FLOW_COLS + nx;
+        if (!this.walkable[idx] || dist[idx] < 0) continue;
+        if (ox !== 0 && oy !== 0) {
+          if (!this.walkable[cy * FLOW_COLS + nx] || !this.walkable[ny * FLOW_COLS + cx]) continue;
+        }
+        if (bestD < 0 || dist[idx] < bestD) {
+          bestD = dist[idx];
+          bestX = ox;
+          bestY = oy;
+        }
+      }
+    }
+    if (!bestX && !bestY) return null;
+    const len = Math.hypot(bestX, bestY) || 1;
+    return { x: bestX / len, y: bestY / len };
+  }
+
+  // ---------------------------------------------------------------- snapshot
+
+  snapshotFor(playerId: string): Snapshot {
+    const self = this.players.get(playerId) ?? null;
+    const visible = self ? this.visibleZombies(self) : Array.from(this.zombies.values());
+
+    const players: PlayerSnap[] = Array.from(this.players.values()).map((p) => ({
+      id: p.id,
+      name: p.name,
+      x: p.x,
+      y: p.y,
+      angle: p.angle,
+      hp: p.hp,
+      maxHp: this.maxHpFor(p),
+      dead: p.dead,
+      respawnIn: p.dead ? Math.max(0, p.respawnAt - this.t) : 0,
+      scrap: p.scrap,
+      kills: p.kills,
+      operating: p.operatingTurret !== null ? String(p.operatingTurret) : null,
+      invuln: this.t < p.invulnUntil,
+      flashRadius: this.flashRadiusFor(p),
+      weapon: {
+        name: WEAPON.name,
+        mag: p.mag,
+        magSize: WEAPON.magSize,
+        reloading: p.reloadT > 0 ? clamp(p.reloadT / WEAPON.reload, 0, 1) : 0,
+      },
+    }));
+
+    const zombies: ZombieSnap[] = visible.map((z) => ({
+      id: z.id,
+      x: z.x,
+      y: z.y,
+      angle: z.angle,
+      hp: z.hp,
+      maxHp: z.maxHp,
+      tier: z.tier,
+      hit: z.hit > 0,
+    }));
+
+    const turrets: TurretSnap[] = Array.from(this.turrets.values()).map((t) => ({
+      id: t.id,
+      owner: t.owner,
+      type: t.type,
+      x: t.x,
+      y: t.y,
+      angle: t.angle,
+      hp: t.hp,
+      maxHp: t.maxHp,
+      level: t.level,
+      operator: t.operator,
+      firing: t.firing,
+    }));
+
+    const pickups: PickupSnap[] = this.pickups.map((p) => ({
+      id: p.id,
+      x: p.x,
+      y: p.y,
+      type: 'tech',
+      ttl: p.ttl,
+    }));
+
+    const workshop: WorkshopSnap = {
+      x: this.workshop.x,
+      y: this.workshop.y,
+      hp: this.workshop.hp,
+      maxHp: this.workshop.maxHp,
+      level: this.workshop.level,
+    };
+
+    return {
+      tick: this.tickCount,
+      mode: this.mode,
+      gameMode: this.gameMode,
+      phase: this.phase,
+      time: this.t,
+      wave: this.wave,
+      waveTarget: this.targetWaves,
+      waveTotal: this.waveTotal,
+      waveRemaining:
+        this.gameMode === 'wave'
+          ? Math.max(0, this.waveTotal - this.waveKilled)
+          : this.zombies.size,
+      interLeft: this.phase === 'prep' || this.phase === 'intermission' ? this.interLeft : 0,
+      zombiesAlive: this.zombies.size,
+      strengthPercent: Math.round(strengthMultiplier(this.t) * 100),
+      strengthMult: strengthMultiplier(this.t),
+      victory: this.victory,
+      players,
+      zombies,
+      turrets,
+      pickups,
+      workshop,
+      tech: { points: this.tech.points, unlocked: [...this.tech.unlocked] },
+      events: this.events,
+      you: playerId,
+    };
+  }
+
+  private visibleZombies(p: SimPlayer): Zombie[] {
+    const flash = this.flashRadiusFor(p);
+    const half = FLASHLIGHT_SPREAD / 2;
+    const wsLamp = this.workshopLampRadius();
+    const lamps: { x: number; y: number; angle: number; r: number }[] = [];
+    for (const t of this.turrets.values()) {
+      lamps.push({ x: t.x, y: t.y, angle: t.angle, r: TURRET_LAMP_RADIUS });
+    }
+    const out: { z: Zombie; d: number }[] = [];
+    for (const z of this.zombies.values()) {
+      const d = Math.hypot(z.x - p.x, z.y - p.y);
+      let vis = d < TOUCH_VISIBILITY;
+      if (!vis && d < flash) {
+        const a = Math.atan2(z.y - p.y, z.x - p.x);
+        vis = angleDiff(a, p.angle) <= half;
+      }
+      if (!vis && Math.hypot(z.x - this.workshop.x, z.y - this.workshop.y) < wsLamp) vis = true;
+      if (!vis) {
+        for (const lamp of lamps) {
+          if (Math.hypot(z.x - lamp.x, z.y - lamp.y) > lamp.r) continue;
+          const a = Math.atan2(z.y - lamp.y, z.x - lamp.x);
+          if (angleDiff(a, lamp.angle) <= TURRET_LAMP_SPREAD / 2) {
+            vis = true;
+            break;
+          }
+        }
+      }
+      if (vis) out.push({ z, d });
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out.slice(0, 340).map((v) => v.z);
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  private deny(p: SimPlayer): void {
+    this.events.push({ k: 'deny', x: p.x, y: p.y });
+  }
+
+  /** Serialisable dungeon for the one-time `dungeon_map` message. */
+  dungeonWire(): DungeonWire {
+    return serializeDungeon(this.map);
+  }
+
+  /** Used by the room to reveal fog around each survivor. */
+  revealFor(playerId: string, radiusTiles = 6): number[] {
+    const p = this.players.get(playerId);
+    if (!p) return [];
+    return revealTiles(this.map, p.x, p.y, radiusTiles);
+  }
+
+  getScoreSummary(): { time: number; wave: number; kills: number; victory: boolean; maxKills: number } {
+    let maxKills = 0;
+    for (const p of this.players.values()) maxKills = Math.max(maxKills, p.kills);
+    return {
+      time: Math.floor(this.t),
+      wave: this.gameMode === 'wave' ? Math.min(this.wave, this.targetWaves) : 0,
+      kills: maxKills,
+      victory: this.victory,
+      maxKills,
+    };
+  }
+}
