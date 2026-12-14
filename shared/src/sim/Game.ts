@@ -360,7 +360,12 @@ export class GameSim {
   unlockTech(playerId: string, nodeId: string): boolean {
     const p = this.players.get(playerId);
     const node = TECH_MAP[nodeId];
-    if (!p || !node || this.phase === 'gameover') return false;
+    if (!p || !node || p.dead || this.phase === 'gameover') return false;
+    // Research is only available at the workshop console.
+    if (d2(p.x, p.y, this.workshop.x, this.workshop.y) > WORKSHOP_INTERACT_RANGE ** 2) {
+      this.events.push({ k: 'deny', x: p.x, y: p.y });
+      return false;
+    }
     if (this.hasTech(nodeId)) return false;
     if (techAvailable(node, new Set(this.tech.unlocked)) === false) return false;
     if (this.tech.points < node.cost) {
@@ -868,31 +873,70 @@ export class GameSim {
 
   // -------------------------------------------------------------- zombies
 
+  /** Find a point with a clear circle, searching outward from a room centre. */
+  private findSpawnPoint(
+    cx: number,
+    cy: number,
+    spread: number,
+    radius: number,
+  ): { x: number; y: number } | null {
+    if (circleClearOfWalls(this.map, cx, cy, radius)) return { x: cx, y: cy };
+
+    const maxRing = Math.max(1, Math.ceil(spread / TILE));
+    for (let ring = 1; ring <= maxRing; ring++) {
+      const r = ring * TILE;
+      const samples = Math.max(10, ring * 10);
+      const offset = Math.random() * Math.PI * 2;
+      for (let i = 0; i < samples; i++) {
+        const a = offset + (i / samples) * Math.PI * 2;
+        const x = cx + Math.cos(a) * r;
+        const y = cy + Math.sin(a) * r;
+        if (circleClearOfWalls(this.map, x, y, radius)) return { x, y };
+      }
+    }
+
+    // Last resort: any free tile centre in the surrounding square. Never fall
+    // back to the raw room centre - that point may be inside rock.
+    const minTx = Math.max(1, Math.floor((cx - spread) / TILE));
+    const maxTx = Math.min(this.map.w - 2, Math.floor((cx + spread) / TILE));
+    const minTy = Math.max(1, Math.floor((cy - spread) / TILE));
+    const maxTy = Math.min(this.map.h - 2, Math.floor((cy + spread) / TILE));
+    const candidates: { x: number; y: number }[] = [];
+    for (let ty = minTy; ty <= maxTy; ty++) {
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        const x = tx * TILE + TILE / 2;
+        const y = ty * TILE + TILE / 2;
+        if (circleClearOfWalls(this.map, x, y, radius)) candidates.push({ x, y });
+      }
+    }
+    if (!candidates.length) return null;
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
   private spawnOne(zoneOverride?: number, spread = 55): void {
     if (this.zombies.size >= MAX_ZOMBIES_ALIVE) return;
     if (!this.map.spawns.length) return;
-    const zoneIndex = zoneOverride ?? Math.floor(Math.random() * this.map.spawns.length);
-    const zone = this.map.spawns[zoneIndex % this.map.spawns.length];
-    let x = zone.x;
-    let y = zone.y;
-    for (let i = 0; i < 12; i++) {
-      const tx = zone.x + (Math.random() * 2 - 1) * spread;
-      const ty = zone.y + (Math.random() * 2 - 1) * spread;
-      if (circleClearOfWalls(this.map, tx, ty, 14)) {
-        x = tx;
-        y = ty;
-        break;
-      }
-    }
+
     const mult = strengthMultiplier(this.t);
     const diff = difficultyMultiplier(this.players.size);
     const progress = this.gameMode === 'wave' ? this.wave : this.t / 45;
     const tier = pickTier(progress, Math.random);
     const def = TIERS[tier];
+
+    const count = this.map.spawns.length;
+    const startIndex = zoneOverride ?? Math.floor(Math.random() * count);
+    let point: { x: number; y: number } | null = null;
+    for (let attempt = 0; attempt < count && !point; attempt++) {
+      const zone = this.map.spawns[(startIndex + attempt) % count];
+      point = this.findSpawnPoint(zone.x, zone.y, spread, def.radius + 2);
+    }
+    // No safe spot anywhere: skip this spawn rather than place a zombie in rock.
+    if (!point) return;
+
     const z: Zombie = {
       id: this.zid++,
-      x,
-      y,
+      x: point.x,
+      y: point.y,
       vx: 0,
       vy: 0,
       angle: Math.random() * Math.PI * 2,

@@ -1,6 +1,8 @@
 import {
   GameSim,
   TICK_DT,
+  TIERS,
+  circleClearOfWalls,
   difficultyMultiplier,
   generateDungeon,
   MAP_H,
@@ -91,7 +93,18 @@ check(
 // ---- 4. tech prerequisites enforced ------------------------------------
 {
   const sim = new GameSim('solo', [{ id: 'bot', name: 'Bot' }], { seed: 42 });
+  const bot = sim.players.get('bot')!;
   sim.tech.points = 20;
+  const homeX = bot.x;
+  const homeY = bot.y;
+  bot.x = sim.workshop.x + 600;
+  bot.y = sim.workshop.y;
+  check(
+    'research is rejected away from the workshop',
+    sim.unlockTech('bot', 'man1') === false && !sim.hasTech('man1'),
+  );
+  bot.x = homeX;
+  bot.y = homeY;
   const bad = sim.unlockTech('bot', 'man2');
   check('cannot unlock child node before parent', bad === false);
   const good = sim.unlockTech('bot', 'man1');
@@ -131,6 +144,28 @@ check(
   }
   for (let i = 0; i < 30; i++) sim.tick(TICK_DT);
   check('auto turret acquires a target', turret.targetId !== null, `target=${turret.targetId}`);
+}
+
+// ---- 5b. zombie spawns always stand on open floor -----------------------
+{
+  const sim = new GameSim('solo', [{ id: 'bot', name: 'Bot' }], { seed: 42, gameMode: 'endless' });
+  const anySim = sim as unknown as {
+    spawnOne: (zone?: number, spread?: number) => void;
+    zombies: Map<number, { x: number; y: number; tier: keyof typeof TIERS }>;
+  };
+  const zones = sim.map.spawns.length;
+  for (let i = 0; i < 240; i++) anySim.spawnOne(i % zones, i % 3 === 0 ? 160 : 55);
+  const list = Array.from(anySim.zombies.values());
+  const badZones = sim.map.spawns.filter(
+    (s) => !circleClearOfWalls(sim.map, s.x, s.y, TIERS.normal.radius),
+  );
+  const bad = list.filter((z) => !circleClearOfWalls(sim.map, z.x, z.y, TIERS[z.tier].radius));
+  check('spawn zones are clear of walls', badZones.length === 0, `${badZones.length} bad zones`);
+  check(
+    'every spawned zombie stands in open floor',
+    list.length > 0 && bad.length === 0,
+    `${bad.length} bad of ${list.length}`,
+  );
 }
 
 // ---- 6. friendly fire is 20% -------------------------------------------

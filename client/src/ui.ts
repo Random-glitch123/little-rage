@@ -119,6 +119,9 @@ export class UI {
     document.addEventListener('input', (ev) => this.onInput(ev));
     document.addEventListener('submit', (ev) => this.onSubmit(ev));
     document.addEventListener('keydown', (ev) => this.onKeyDown(ev));
+    window.addEventListener('resize', () => {
+      if (this.techOpen) this.fitTechGraph();
+    });
   }
 
   // ------------------------------------------------------------- routing
@@ -645,7 +648,7 @@ export class UI {
             <div><span>KILLS</span><b id="kills-text">0</b></div>
           </div>
           <div class="stat-buttons">
-            <button class="btn" data-action="toggle-tech">[T] TECH TREE</button>
+            <button class="btn" data-action="toggle-tech" id="tech-open-btn">[T] TECH TREE</button>
             <button class="btn" data-action="toggle-build">[B] BUILD TURRET</button>
             <button class="btn" data-action="hud-repair">[R] REPAIR</button>
           </div>
@@ -719,6 +722,13 @@ export class UI {
       this.updateTurretPanel(snap, self);
     }
     set('tech-text', fmtNum(tech.points));
+    const nearWorkshop =
+      !!self && !self.dead && Math.hypot(self.x - ws.x, self.y - ws.y) <= WORKSHOP_INTERACT_RANGE;
+    const techBtn = document.getElementById('tech-open-btn');
+    if (techBtn) {
+      techBtn.classList.toggle('locked', !nearWorkshop);
+      techBtn.title = nearWorkshop ? 'Research at the workshop' : 'Return to the workshop to research';
+    }
     if (this.buildOpen) this.refreshBuildStates(snap, tech, self?.scrap ?? 0);
 
     const hint = document.getElementById('build-hint');
@@ -737,7 +747,8 @@ export class UI {
       }
     }
 
-    if (this.techOpen) this.updateTechOverlay();
+    // The overlay is refreshed by updateTech() whenever a snapshot changes
+    // tech points or unlocks, so there is no need to touch its DOM here.
   }
 
   private updateWorkshopButtons(
@@ -947,6 +958,16 @@ export class UI {
 
   openTech(): void {
     if (!this.inGame) return;
+    const self = this.lastSnap?.players.find((p) => p.id === this.youId) ?? null;
+    if (!self || self.dead) {
+      this.toast('YOU MUST BE AT THE WORKSHOP TO RESEARCH', 'error');
+      return;
+    }
+    const ws = this.lastSnap!.workshop;
+    if (Math.hypot(self.x - ws.x, self.y - ws.y) > WORKSHOP_INTERACT_RANGE) {
+      this.toast('MOVE CLOSER TO THE WORKSHOP TO RESEARCH', 'error');
+      return;
+    }
     this.techOpen = true;
     this.buildType = null;
     this.cb.selectBuild(null);
@@ -1010,9 +1031,11 @@ export class UI {
             <button class="btn icon-btn tech-close" data-action="close-tech">X</button>
           </header>
           <div class="tech-body">
-            <div class="tech-graph">
-              <svg class="tech-links" viewBox="0 0 1060 560" preserveAspectRatio="none">${lines.join('')}</svg>
-              ${nodeHtml}
+            <div class="tech-stage" id="tech-stage">
+              <div class="tech-graph" id="tech-graph">
+                <svg class="tech-links" viewBox="0 0 1060 560" preserveAspectRatio="none">${lines.join('')}</svg>
+                ${nodeHtml}
+              </div>
             </div>
           </div>
           <div id="tech-detail" class="tech-detail"></div>
@@ -1027,13 +1050,26 @@ export class UI {
         </div>
       </div>`;
     this.updateTechOverlay();
+    window.requestAnimationFrame(() => this.fitTechGraph());
+  }
+
+  /** Scale the fixed 1060x560 research graph so every node stays on screen. */
+  fitTechGraph(): void {
+    const stage = document.getElementById('tech-stage');
+    const graph = document.getElementById('tech-graph');
+    if (!stage || !graph) return;
+    const w = stage.clientWidth - 16;
+    const h = stage.clientHeight - 16;
+    if (w <= 0 || h <= 0) return;
+    const scale = Math.max(0.01, Math.min(w / 1060, h / 560));
+    graph.style.transform = `scale(${scale})`;
   }
 
   private updateTechOverlay(): void {
     const overlay = document.getElementById('tech-overlay');
     if (!overlay) return;
     const big = document.getElementById('tech-points-big');
-    if (big) big.textContent = fmtNum(this.tech.points);
+    if (big && big.textContent !== fmtNum(this.tech.points)) big.textContent = fmtNum(this.tech.points);
 
     for (const btn of Array.from(overlay.querySelectorAll<HTMLElement>('.tech-node'))) {
       const id = btn.dataset.node;
@@ -1047,7 +1083,8 @@ export class UI {
       btn.classList.toggle('selected', this.selectedTech === id);
       btn.style.borderColor = owned ? TECH_BRANCH_COLORS[node.branch] : '';
       const cost = btn.querySelector('.tn-cost');
-      if (cost) cost.textContent = owned ? 'UNLOCKED' : `${node.cost} TP`;
+      const costText = owned ? 'UNLOCKED' : `${node.cost} TP`;
+      if (cost && cost.textContent !== costText) cost.textContent = costText;
     }
 
     const node = TECH_MAP[this.selectedTech] ?? TECH_MAP.core;
@@ -1055,7 +1092,12 @@ export class UI {
     const avail = !owned && node.requires.every((r) => this.tech.unlocked.includes(r));
     const canAfford = this.tech.points >= node.cost;
     const detail = document.getElementById('tech-detail');
-    if (detail) {
+    if (!detail) return;
+
+    // Rebuild the detail panel only when the selected node changes. Rewriting
+    // it on every snapshot destroyed the Research button mid-click.
+    if (detail.dataset.node !== node.id) {
+      detail.dataset.node = node.id;
       const reqs = node.requires.length
         ? node.requires.map((r) => TECH_MAP[r]?.name ?? r).join(' · ')
         : 'NONE — FOUNDATION NODE';
@@ -1065,9 +1107,19 @@ export class UI {
           <p>${node.desc}</p>
           <div class="td-req">BRANCH: ${TECH_BRANCH_LABELS[node.branch]} · REQUIRES: ${reqs} · COST: ${node.cost} TECH POINT${node.cost === 1 ? '' : 'S'}</div>
         </div>
-        <button class="btn primary" data-action="unlock-tech" data-node="${node.id}" ${!avail || !canAfford || owned ? 'disabled' : ''}>
-          ${owned ? 'RESEARCHED' : !avail ? 'PREREQUISITE LOCKED' : !canAfford ? 'NEED MORE TECH' : `RESEARCH · ${node.cost} TP`}
-        </button>`;
+        <button class="btn primary" data-action="unlock-tech" data-node="${node.id}" disabled>RESEARCH</button>`;
+    }
+    const btn = detail.querySelector<HTMLButtonElement>('button[data-action="unlock-tech"]');
+    if (btn) {
+      btn.disabled = owned || !avail || !canAfford;
+      const label = owned
+        ? 'RESEARCHED'
+        : !avail
+          ? 'PREREQUISITE LOCKED'
+          : !canAfford
+            ? 'NEED MORE TECH'
+            : `RESEARCH · ${node.cost} TP`;
+      if (btn.textContent !== label) btn.textContent = label;
     }
   }
 
