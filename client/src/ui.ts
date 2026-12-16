@@ -1,11 +1,19 @@
 import {
   CHAT_MAX_LEN,
   FIX_KIT_COST,
+  MAX_WALLS,
+  MEDKIT_COST,
+  MEDKIT_HEAL,
+  REPAIR_AMOUNT,
   REPAIR_COST,
   TURRET_DEFS,
   TURRET_ORDER,
+  TURRET_PLATFORM_TOTAL,
   TURRET_REPAIR_COST,
-  TURRET_UPGRADE_MAX,
+  TURRET_REMOVE_REFUND,
+  WALL_COST,
+  WALL_HP,
+  WORKSHOP_HP_PER_LEVEL,
   WORKSHOP_INTERACT_RANGE,
   WORKSHOP_MAX_LEVEL,
   WORKSHOP_UPGRADE_COST,
@@ -13,7 +21,8 @@ import {
   TECH_BRANCH_LABELS,
   TECH_MAP,
   TECH_NODES,
-  turretUpgradeCost,
+  activePlatformCount,
+  activeTurretPlatforms,
   type ChatMessage,
   type GameMode,
   type LeaderboardEntry,
@@ -42,11 +51,12 @@ export interface UICallbacks {
   chat: (text: string) => void;
   setMode: (mode: GameMode, waves: number) => void;
   unlockTech: (node: string) => void;
-  selectBuild: (type: TurretType | null) => void;
-  upgradeTurret: (id: number) => void;
   removeTurret: (id: number) => void;
   repairTurret: (id: number) => void;
   workshop: (kind: 'repair' | 'fixkit' | 'upgrade') => void;
+  shopMedkit: () => void;
+  shopWall: () => void;
+  shopTurret: (type: TurretType) => void;
   leaderboard: (mode: GameMode) => void;
   retry: () => void;
   quit: () => void;
@@ -92,9 +102,8 @@ export class UI {
   leaderboard: LeaderboardEntry[] = [];
 
   inGame = false;
-  buildOpen = false;
-  buildType: TurretType | null = null;
-  techOpen = false;
+  workshopOpen = false;
+  workshopTab: 'workshop' | 'tech' = 'workshop';
   gameOverOpen = false;
   private tech: TechState = { points: 0, unlocked: ['core'] };
   private selectedTech = 'core';
@@ -120,7 +129,7 @@ export class UI {
     document.addEventListener('submit', (ev) => this.onSubmit(ev));
     document.addEventListener('keydown', (ev) => this.onKeyDown(ev));
     window.addEventListener('resize', () => {
-      if (this.techOpen) this.fitTechGraph();
+      if (this.workshopOpen && this.workshopTab === 'tech') this.fitTechGraph();
     });
   }
 
@@ -177,14 +186,20 @@ export class UI {
         this.cb.setMode(mode, this.waves);
         break;
       }
-      case 'toggle-build':
-        this.toggleBuild();
-        break;
       case 'toggle-tech':
         this.toggleTech();
         break;
+      case 'toggle-workshop':
+        this.toggleWorkshop();
+        break;
+      case 'workshop-tab': {
+        const tab = target.dataset.tab === 'tech' ? 'tech' : 'workshop';
+        this.setWorkshopTab(tab);
+        break;
+      }
+      case 'close-workshop':
       case 'close-tech':
-        this.closeTech();
+        this.closeWorkshop();
         break;
       case 'select-tech': {
         const node = target.dataset.node;
@@ -199,20 +214,17 @@ export class UI {
         if (node) this.cb.unlockTech(node);
         break;
       }
-      case 'select-build': {
+      case 'shop-turret': {
         const type = target.dataset.type as TurretType | undefined;
-        if (!type || !TURRET_DEFS[type]) break;
-        this.pickBuild(type);
+        if (type && TURRET_DEFS[type]) this.cb.shopTurret(type);
         break;
       }
-      case 'build-close':
-        this.toggleBuild(false);
+      case 'shop-wall':
+        this.cb.shopWall();
         break;
-      case 'upgrade-turret': {
-        const id = Number(target.dataset.id);
-        if (Number.isFinite(id)) this.cb.upgradeTurret(id);
+      case 'shop-medkit':
+        this.cb.shopMedkit();
         break;
-      }
       case 'remove-turret': {
         const id = Number(target.dataset.id);
         if (Number.isFinite(id)) this.cb.removeTurret(id);
@@ -312,11 +324,11 @@ export class UI {
   }
 
   isOverlayOpen(): boolean {
-    return this.techOpen || this.gameOverOpen;
+    return this.workshopOpen || this.gameOverOpen;
   }
 
   focusChat(): void {
-    if (!this.inGame || this.techOpen || this.gameOverOpen) return;
+    if (!this.inGame || this.workshopOpen || this.gameOverOpen) return;
     const input = document.getElementById('chat-input') as HTMLInputElement | null;
     input?.focus();
   }
@@ -335,10 +347,8 @@ export class UI {
 
   showMenu(error?: string): void {
     this.inGame = false;
-    this.techOpen = false;
+    this.workshopOpen = false;
     this.gameOverOpen = false;
-    this.buildOpen = false;
-    this.buildType = null;
     this.lobby = null;
     this.hud.classList.add('hidden');
     this.lobbyRoot.classList.add('hidden');
@@ -395,8 +405,9 @@ export class UI {
           </section>
         </div>
         <div class="menu-controls">
-          WASD MOVE · MOUSE AIM · LMB FIRE · R REPAIR · E OPERATE · B BUILD · T TECH TREE (AT WORKSHOP) · ENTER CHAT
+          WASD MOVE · MOUSE AIM · LMB FIRE · R REPAIR · E OPERATE · T WORKSHOP CONSOLE · ENTER CHAT
           <br />SUPPLY CACHES ARE SCATTERED THROUGH THE FOREST — SCRAP · TECH · AMMO · MEDKITS
+          <br />WALK INTO THE WORKSHOP TO OPEN THE WORKSHOP &amp; TECH TREE TABS · SCRAP IS SHARED
           <br />FRIENDLY FIRE IS ALWAYS ON · MATCH-ONLY PROGRESSION · MAX 6 SURVIVORS
         </div>
       </div>`;
@@ -524,10 +535,12 @@ export class UI {
               <input id="lobby-wave-range" type="range" min="5" max="50" value="${data.targetWaves}" ${this.isHost ? '' : 'disabled'} />
             </div>
             <ul class="settings-help">
-              <li>Zombies grow 15% stronger per minute, capped at 10×.</li>
-              <li>Flashlights are always on. Lamps light the workshop and turrets.</li>
-              <li>Earn scrap from kills. Tech points drop rarely.</li>
-              <li>Two turrets per survivor, twelve in total.</li>
+              <li>Waves add +25% more zombies each round. Endless spawns escalate over time.</li>
+              <li>Zombie strength (+25% HP and damage) rises every 3 waves — every 3 minutes in Endless.</li>
+              <li>Scrap is shared by the whole team. Tech points drop rarely.</li>
+              <li>Walk into the workshop to open its Workshop and Tech Tree tabs.</li>
+              <li>Turrets, medkits, repairs and walls are unlocked in the tech tree, then bought at the workshop.</li>
+              <li>Turrets use turret platforms around the workshop — unlock more platforms in the tech tree.</li>
               <li>Friendly fire is on: teammates take 20% damage.</li>
             </ul>
           </section>
@@ -590,9 +603,8 @@ export class UI {
 
   showGame(): void {
     this.inGame = true;
-    this.buildOpen = false;
-    this.buildType = null;
-    this.techOpen = false;
+    this.workshopOpen = false;
+    this.workshopTab = 'workshop';
     this.gameOverOpen = false;
     this.menuRoot.classList.add('hidden');
     this.lobbyRoot.classList.add('hidden');
@@ -634,37 +646,23 @@ export class UI {
       </div>
 
       <div class="right-stack">
-        <div id="build-panel" class="panel build-panel hidden">
-          <h3>BUILD TURRET · <span id="build-counts">0/2 · 0/12</span></h3>
-          <div id="build-grid" class="build-grid"></div>
-        </div>
         <div id="turret-panel" class="panel turret-panel hidden"></div>
         <div class="stats-panel panel">
           <div class="stat-row"><span>HP</span><div class="bar"><i id="hp-fill"></i></div><b id="hp-text">150/150</b></div>
           <div class="stat-row"><span>AMMO</span><div class="bar ammo"><i id="ammo-fill"></i></div><b id="ammo-text">8/8</b></div>
           <div class="stat-grid">
             <div><span>WEAPON</span><b id="weapon-name">PTRS-41</b></div>
-            <div><span>SCRAP</span><b id="scrap-text" class="amber">500</b></div>
+            <div><span>TEAM SCRAP</span><b id="scrap-text" class="amber">500</b></div>
             <div><span>TECH POINTS</span><b id="tech-text" class="red">0</b></div>
             <div><span>KILLS</span><b id="kills-text">0</b></div>
           </div>
           <div class="stat-buttons">
-            <button class="btn" data-action="toggle-tech" id="tech-open-btn">[T] TECH TREE</button>
-            <button class="btn" data-action="toggle-build">[B] BUILD TURRET</button>
-            <button class="btn" data-action="hud-repair">[R] REPAIR</button>
+            <button class="btn" data-action="toggle-workshop" id="workshop-open-btn">[T] WORKSHOP</button>
+            <button class="btn" data-action="hud-repair" id="hud-repair-btn">[R] REPAIR</button>
           </div>
-          <div class="workshop-actions">
-            <div class="shop-head"><span>WORKSHOP LV <b id="ws-level-2">1</b></span><span id="ws-range">GET CLOSER</span></div>
-            <div class="btn-row">
-              <button class="btn" data-action="ws-repair" id="ws-repair-btn">REPAIR ${fmtNum(REPAIR_COST)}</button>
-              <button class="btn" data-action="ws-fixkit" id="ws-fixkit-btn">FIX KIT ${fmtNum(FIX_KIT_COST)}</button>
-              <button class="btn" data-action="ws-upgrade" id="ws-upgrade-btn">UPGRADE</button>
-            </div>
-          </div>
-          <div id="build-hint" class="build-hint"></div>
+          <div id="hud-hint" class="build-hint"></div>
         </div>
       </div>`;
-    this.renderBuildGrid();
   }
 
   updateHUD(snap: Snapshot, tech: TechState): void {
@@ -686,12 +684,13 @@ export class UI {
     bar('ws-hp-fill', ws.maxHp > 0 ? ws.hp / ws.maxHp : 0);
     set('ws-hp-text', `${fmtNum(ws.hp)} / ${fmtNum(ws.maxHp)}`);
     set('ws-level', `LV ${ws.level}`);
-    set('ws-level-2', String(ws.level));
     set('hud-strength', `${snap.strengthPercent}%`);
     set('hud-time', fmtTime(snap.time));
     set(
       'hud-wave',
-      snap.gameMode === 'endless' ? `ENDLESS · ${snap.zombiesAlive} ALIVE` : `WAVE ${Math.min(snap.wave, snap.waveTarget)} / ${snap.waveTarget}`,
+      snap.gameMode === 'endless'
+        ? `ENDLESS · ${snap.zombiesAlive} ALIVE`
+        : `WAVE ${Math.min(snap.wave, snap.waveTarget)} / ${snap.waveTarget}`,
     );
 
     let phase = 'ACTIVE';
@@ -702,7 +701,10 @@ export class UI {
     else phase = `WAVE ${Math.min(snap.wave, snap.waveTarget)} ACTIVE`;
     set('hud-phase', phase);
 
+    let nearWorkshop = false;
     if (self) {
+      nearWorkshop =
+        !self.dead && Math.hypot(self.x - ws.x, self.y - ws.y) <= WORKSHOP_INTERACT_RANGE;
       bar('hp-fill', self.maxHp > 0 ? self.hp / self.maxHp : 0);
       set('hp-text', `${Math.ceil(self.hp)}/${Math.round(self.maxHp)}`);
       bar('ammo-fill', self.weapon.magSize > 0 ? self.weapon.mag / self.weapon.magSize : 0);
@@ -711,72 +713,46 @@ export class UI {
         self.weapon.reloading > 0 ? 'RELOADING' : `${self.weapon.mag}/${self.weapon.magSize}`,
       );
       set('weapon-name', self.weapon.name);
-      set('scrap-text', fmtNum(self.scrap));
+      set('scrap-text', fmtNum(snap.scrap));
       set('kills-text', String(self.kills));
-      set(
-        'ws-range',
-        Math.hypot(self.x - ws.x, self.y - ws.y) <= WORKSHOP_INTERACT_RANGE ? 'IN RANGE' : 'GET CLOSER',
-      );
-      const rangeEl = document.getElementById('ws-range');
-      rangeEl?.classList.toggle('near', Math.hypot(self.x - ws.x, self.y - ws.y) <= WORKSHOP_INTERACT_RANGE);
-      this.updateWorkshopButtons(snap, self.scrap, self.scrap, self.x, self.y);
       this.updateTurretPanel(snap, self);
+    } else {
+      document.getElementById('turret-panel')?.classList.add('hidden');
     }
     set('tech-text', fmtNum(tech.points));
-    const nearWorkshop =
-      !!self && !self.dead && Math.hypot(self.x - ws.x, self.y - ws.y) <= WORKSHOP_INTERACT_RANGE;
-    const techBtn = document.getElementById('tech-open-btn');
-    if (techBtn) {
-      techBtn.classList.toggle('locked', !nearWorkshop);
-      techBtn.title = nearWorkshop ? 'Research at the workshop' : 'Return to the workshop to research';
-    }
-    if (this.buildOpen) this.refreshBuildStates(snap, tech, self?.scrap ?? 0);
 
-    const hint = document.getElementById('build-hint');
+    const wsBtn = document.getElementById('workshop-open-btn');
+    if (wsBtn) {
+      wsBtn.classList.toggle('locked', !nearWorkshop);
+      wsBtn.title = nearWorkshop
+        ? 'Open the workshop console and tech tree'
+        : 'Walk into the workshop to use the console';
+      wsBtn.textContent = nearWorkshop ? '[T] WORKSHOP CONSOLE' : '[T] WORKSHOP (GET CLOSER)';
+    }
+    const repairBtn = document.getElementById('hud-repair-btn') as HTMLButtonElement | null;
+    if (repairBtn) repairBtn.disabled = !self || self.dead;
+
+    const hint = document.getElementById('hud-hint');
     if (hint) {
-      if (this.buildType) {
+      if (self?.operating) {
         hint.classList.add('show');
-        hint.textContent = `${TURRET_DEFS[this.buildType].name} SELECTED · LMB PLACE · RMB / ESC CANCEL`;
+        hint.textContent = this.tech.unlocked.includes('t_auto')
+          ? 'TURRETS ONLINE · PRESS E TO RELEASE LINK'
+          : 'MANUAL TURRET ACTIVE · MOUSE AIM · LMB FIRE · E RELEASE';
       } else {
         hint.classList.remove('show');
       }
     }
-    if (self?.operating) {
-      if (hint) {
-        hint.classList.add('show');
-        hint.textContent = 'MANUAL TURRET ACTIVE · MOUSE AIM · LMB FIRE · E RELEASE';
+
+    if (this.workshopOpen) {
+      if (!self || self.dead || !nearWorkshop) {
+        this.closeWorkshop();
+      } else {
+        const scrapBig = document.getElementById('ws-scrap-big');
+        if (scrapBig) scrapBig.textContent = fmtNum(snap.scrap);
+        if (this.workshopTab === 'workshop') this.refreshWorkshopOverlay(snap, self);
+        else this.updateTechOverlay();
       }
-    }
-
-    // The overlay is refreshed by updateTech() whenever a snapshot changes
-    // tech points or unlocks, so there is no need to touch its DOM here.
-  }
-
-  private updateWorkshopButtons(
-    snap: Snapshot,
-    scrap: number,
-    _scrap2: number,
-    px: number,
-    py: number,
-  ): void {
-    const ws = snap.workshop;
-    const near = Math.hypot(px - ws.x, py - ws.y) <= WORKSHOP_INTERACT_RANGE;
-    const repair = document.getElementById('ws-repair-btn') as HTMLButtonElement | null;
-    const fixkit = document.getElementById('ws-fixkit-btn') as HTMLButtonElement | null;
-    const upgrade = document.getElementById('ws-upgrade-btn') as HTMLButtonElement | null;
-    const discount = this.tech.unlocked.includes('ws2') ? 0.65 : 1;
-    const repairCost = Math.round(REPAIR_COST * discount);
-    if (repair) {
-      repair.disabled = !near || ws.hp >= ws.maxHp || scrap < repairCost;
-      repair.textContent = `REPAIR ${fmtNum(repairCost)}`;
-    }
-    if (fixkit) {
-      fixkit.disabled = !near || ws.hp >= ws.maxHp || scrap < FIX_KIT_COST;
-    }
-    if (upgrade) {
-      const cost = WORKSHOP_UPGRADE_COST * ws.level;
-      upgrade.disabled = !near || ws.level >= WORKSHOP_MAX_LEVEL || scrap < cost;
-      upgrade.textContent = ws.level >= WORKSHOP_MAX_LEVEL ? 'MAX LEVEL' : `UPGRADE ${fmtNum(cost)}`;
     }
   }
 
@@ -784,7 +760,7 @@ export class UI {
     const panel = document.getElementById('turret-panel');
     if (!panel) return;
     let nearest: TurretSnap | null = null;
-    let best = 170 * 170;
+    let best = 145 * 145;
     for (const t of snap.turrets) {
       const d = (t.x - self.x) ** 2 + (t.y - self.y) ** 2;
       if (d < best) {
@@ -799,149 +775,42 @@ export class UI {
     }
     panel.classList.remove('hidden');
     const def = TURRET_DEFS[nearest.type];
+    const auto = this.tech.unlocked.includes('t_auto');
     const rebuild = this.turretPanelId !== nearest.id;
     this.turretPanelId = nearest.id;
     if (rebuild) {
       panel.innerHTML = `
-        <div class="turret-head"><span id="tp-name">${def.name} TURRET</span><b id="tp-level">LV ${nearest.level + 1}</b></div>
+        <div class="turret-head"><span id="tp-name">${def.name} TURRET</span><b id="tp-hp"></b></div>
         <div class="turret-hp"><div class="bar"><i id="tp-hp-fill"></i></div></div>
         <div class="turret-actions">
-          <button class="btn" data-action="upgrade-turret" data-id="${nearest.id}" id="tp-upgrade">UPGRADE</button>
           <button class="btn" data-action="repair-turret" data-id="${nearest.id}" id="tp-repair">REPAIR</button>
           <button class="btn" data-action="remove-turret" data-id="${nearest.id}" id="tp-remove">SELL</button>
         </div>`;
     }
     const name = document.getElementById('tp-name');
-    if (name) name.textContent = `${def.name} TURRET`;
-    const level = document.getElementById('tp-level');
-    if (level) level.textContent = `LV ${nearest.level + 1}`;
+    if (name) {
+      name.textContent = `${def.name} TURRET · ${auto ? 'AUTO' : 'MANUAL'}`;
+    }
+    const hpLabel = document.getElementById('tp-hp');
+    if (hpLabel) hpLabel.textContent = `${Math.ceil(nearest.hp)}/${Math.round(nearest.maxHp)}`;
     const hpFill = document.getElementById('tp-hp-fill') as HTMLElement | null;
-    if (hpFill) hpFill.style.width = `${(nearest.hp / nearest.maxHp) * 100}%`;
-    const up = document.getElementById('tp-upgrade') as HTMLButtonElement | null;
-    if (up) {
-      const max = nearest.level >= TURRET_UPGRADE_MAX;
-      const cost = turretUpgradeCost(nearest.type, nearest.level);
-      up.disabled = max || self.scrap < cost;
-      up.textContent = max ? 'MAX' : `UP ${fmtNum(cost)}`;
+    if (hpFill) {
+      hpFill.style.width = `${Math.max(0, Math.min(100, (nearest.hp / nearest.maxHp) * 100))}%`;
     }
     const rep = document.getElementById('tp-repair') as HTMLButtonElement | null;
     if (rep) {
-      rep.disabled = nearest.hp >= nearest.maxHp || self.scrap < TURRET_REPAIR_COST;
-      rep.textContent = `FIX ${fmtNum(TURRET_REPAIR_COST)}`;
+      const unlocked = this.tech.unlocked.includes('shop_repair');
+      rep.disabled = !unlocked || nearest.hp >= nearest.maxHp || snap.scrap < TURRET_REPAIR_COST;
+      rep.textContent = !unlocked
+        ? 'REPAIR LOCKED'
+        : nearest.hp >= nearest.maxHp
+          ? 'FULL HP'
+          : `REPAIR ${fmtNum(TURRET_REPAIR_COST)}`;
     }
-  }
-
-  // ----------------------------------------------------------------- build
-
-  toggleBuild(force?: boolean): void {
-    if (!this.inGame) return;
-    this.buildOpen = typeof force === 'boolean' ? force : !this.buildOpen;
-    const panel = document.getElementById('build-panel');
-    if (!panel) return;
-    panel.classList.toggle('hidden', !this.buildOpen);
-    if (!this.buildOpen) {
-      this.buildType = null;
-      this.cb.selectBuild(null);
-      this.refreshBuildStates(this.lastSnap, this.tech, 0);
-    } else {
-      this.renderBuildGrid();
-      if (this.lastSnap) {
-        const self = this.lastSnap.players.find((p) => p.id === this.youId);
-        this.refreshBuildStates(this.lastSnap, this.tech, self?.scrap ?? 0);
-      }
-    }
-  }
-
-  private renderBuildGrid(): void {
-    const grid = document.getElementById('build-grid');
-    if (!grid) return;
-    grid.innerHTML = TURRET_ORDER.map((type, i) => {
-      const def = TURRET_DEFS[type];
-      const unlocked = this.tech.unlocked.includes(def.unlock);
-      return `<button class="build-card ${unlocked ? '' : 'locked'} ${this.buildType === type ? 'selected' : ''}" data-action="select-build" data-type="${type}" data-key="${i + 1}">
-        <span class="bc-key">${i + 1}</span>
-        <span class="bc-name">${def.name}</span>
-        <span class="bc-cost">${unlocked ? fmtNum(def.cost) : 'LOCKED'}</span>
-        <span class="bc-tag">${def.category === 'manual' ? 'MANUAL' : 'AUTO'}</span>
-      </button>`;
-    }).join('');
-    this.refreshBuildStates(this.lastSnap, this.tech, 0);
-  }
-
-  private refreshBuildStates(snap: Snapshot | null, tech: TechState, scrap: number): void {
-    const grid = document.getElementById('build-grid');
-    if (!grid) return;
-    let own = 0;
-    let total = 0;
-    if (snap) {
-      total = snap.turrets.length;
-      own = snap.turrets.filter((t) => t.owner === this.youId).length;
-    }
-    const counts = document.getElementById('build-counts');
-    if (counts) counts.textContent = `${own}/2 · ${total}/12`;
-    for (const card of Array.from(grid.querySelectorAll<HTMLElement>('.build-card'))) {
-      const type = card.dataset.type as TurretType;
-      const def = TURRET_DEFS[type];
-      const unlocked = tech.unlocked.includes(def.unlock);
-      const affordable = scrap >= def.cost && own < 2 && total < 12;
-      card.classList.toggle('locked', !unlocked || !affordable);
-      card.classList.toggle('selected', this.buildType === type);
-      const cost = card.querySelector('.bc-cost');
-      if (cost) {
-        cost.textContent = !unlocked
-          ? 'LOCKED'
-          : own >= 2
-            ? '2/2 BUILT'
-            : total >= 12
-              ? 'SERVER FULL'
-              : !affordable
-                ? `${fmtNum(def.cost)} SCRAP`
-                : fmtNum(def.cost);
-      }
-    }
-  }
-
-  pickBuild(type: TurretType): void {
-    if (!this.inGame) return;
-    const def = TURRET_DEFS[type];
-    if (!this.tech.unlocked.includes(def.unlock)) {
-      this.toast('TURRET LOCKED — UNLOCK IT IN THE TECH TREE', 'error');
-      return;
-    }
-    this.buildOpen = true;
-    const panel = document.getElementById('build-panel');
-    if (panel) panel.classList.remove('hidden');
-    if (this.buildType === type) {
-      this.buildType = null;
-      this.cb.selectBuild(null);
-    } else {
-      this.buildType = type;
-      this.cb.selectBuild(type);
-    }
-    const hint = document.getElementById('build-hint');
-    if (hint) {
-      if (this.buildType) {
-        hint.classList.add('show');
-        hint.textContent = `${TURRET_DEFS[this.buildType].name} SELECTED · LMB PLACE · RMB / ESC CANCEL`;
-      } else {
-        hint.classList.remove('show');
-      }
-    }
-    if (this.lastSnap) {
-      const self = this.lastSnap.players.find((p) => p.id === this.youId);
-      this.refreshBuildStates(this.lastSnap, this.tech, self?.scrap ?? 0);
-    }
-  }
-
-  syncBuildType(type: TurretType | null): void {
-    this.buildType = type;
-    if (this.buildOpen) {
-      const grid = document.getElementById('build-grid');
-      if (grid) {
-        for (const card of Array.from(grid.querySelectorAll<HTMLElement>('.build-card'))) {
-          card.classList.toggle('selected', card.dataset.type === type);
-        }
-      }
+    const rem = document.getElementById('tp-remove') as HTMLButtonElement | null;
+    if (rem) {
+      const refund = Math.round(def.cost * TURRET_REMOVE_REFUND);
+      rem.textContent = `SELL +${fmtNum(refund)}`;
     }
   }
 
@@ -950,43 +819,363 @@ export class UI {
     if (board) board.innerHTML = this.goBoardHtml(entries);
   }
 
-  // ------------------------------------------------------------------ tech
+  // ------------------------------------------------------- workshop overlay
+
+  toggleWorkshop(): void {
+    if (this.workshopOpen) {
+      this.closeWorkshop();
+      return;
+    }
+    this.openWorkshop('workshop');
+  }
+
+  openWorkshop(tab: 'workshop' | 'tech' = 'workshop'): void {
+    if (!this.inGame) return;
+    const snap = this.lastSnap;
+    const self = snap?.players.find((p) => p.id === this.youId) ?? null;
+    if (!snap || !self || self.dead) {
+      this.toast('YOU MUST BE ALIVE AT THE WORKSHOP', 'error');
+      return;
+    }
+    const ws = snap.workshop;
+    if (Math.hypot(self.x - ws.x, self.y - ws.y) > WORKSHOP_INTERACT_RANGE) {
+      this.toast('WALK INTO THE WORKSHOP TO USE THE CONSOLE', 'error');
+      return;
+    }
+    this.workshopOpen = true;
+    this.workshopTab = tab;
+    this.renderWorkshopOverlay();
+  }
+
+  closeWorkshop(): void {
+    this.workshopOpen = false;
+    document.getElementById('workshop-overlay')?.remove();
+  }
+
+  /** Alias kept for callers that close the workshop console. */
+  closeTech(): void {
+    this.closeWorkshop();
+  }
 
   toggleTech(): void {
-    if (this.techOpen) this.closeTech();
-    else this.openTech();
-  }
-
-  openTech(): void {
-    if (!this.inGame) return;
-    const self = this.lastSnap?.players.find((p) => p.id === this.youId) ?? null;
-    if (!self || self.dead) {
-      this.toast('YOU MUST BE AT THE WORKSHOP TO RESEARCH', 'error');
+    if (this.workshopOpen && this.workshopTab === 'tech') {
+      this.closeWorkshop();
       return;
     }
-    const ws = this.lastSnap!.workshop;
-    if (Math.hypot(self.x - ws.x, self.y - ws.y) > WORKSHOP_INTERACT_RANGE) {
-      this.toast('MOVE CLOSER TO THE WORKSHOP TO RESEARCH', 'error');
-      return;
-    }
-    this.techOpen = true;
-    this.buildType = null;
-    this.cb.selectBuild(null);
-    this.renderTechOverlay();
+    this.openWorkshop('tech');
   }
 
-  closeTech(): void {
-    this.techOpen = false;
-    const el = document.getElementById('tech-overlay');
-    el?.remove();
+  setWorkshopTab(tab: 'workshop' | 'tech'): void {
+    if (!this.workshopOpen) {
+      this.openWorkshop(tab);
+      return;
+    }
+    if (this.workshopTab === tab) return;
+    this.workshopTab = tab;
+    this.renderWorkshopOverlay();
   }
 
   updateTech(tech: TechState): void {
     this.tech = tech;
-    if (this.techOpen) this.updateTechOverlay();
+    if (!this.workshopOpen) return;
+    if (this.workshopTab === 'tech') this.updateTechOverlay();
+    else if (this.lastSnap) {
+      const self = this.lastSnap.players.find((p) => p.id === this.youId);
+      if (self) this.refreshWorkshopOverlay(this.lastSnap, self);
+    }
   }
 
-  private renderTechOverlay(): void {
+  private renderWorkshopOverlay(): void {
+    const tab = this.workshopTab;
+    const body = tab === 'workshop' ? this.shopHtml() : this.techHtml();
+    this.overlays.innerHTML = `
+      <div class="overlay workshop-overlay" id="workshop-overlay">
+        <div class="workshop-shell">
+          <header class="workshop-top">
+            <div class="workshop-brand">
+              <div class="kicker">WORKSHOP CONSOLE</div>
+              <h2>THE WORKSHOP</h2>
+            </div>
+            <nav class="workshop-tabs">
+              <button class="wtab ${tab === 'workshop' ? 'active' : ''}" data-action="workshop-tab" data-tab="workshop">WORKSHOP</button>
+              <button class="wtab ${tab === 'tech' ? 'active' : ''}" data-action="workshop-tab" data-tab="tech">TECH TREE</button>
+            </nav>
+            <div class="workshop-wallet">
+              <div><span>TEAM SCRAP</span><b id="ws-scrap-big" class="amber">0</b></div>
+              <div><span>TECH POINTS</span><b id="ws-tech-big" class="red">${fmtNum(this.tech.points)}</b></div>
+            </div>
+            <button class="btn icon-btn tech-close" data-action="close-workshop">X</button>
+          </header>
+          <div class="workshop-body" id="workshop-body">${body}</div>
+        </div>
+      </div>`;
+    if (tab === 'workshop') {
+      const snap = this.lastSnap;
+      const self = snap?.players.find((p) => p.id === this.youId);
+      if (snap && self) this.refreshWorkshopOverlay(snap, self);
+    } else {
+      this.updateTechOverlay();
+      window.requestAnimationFrame(() => this.fitTechGraph());
+    }
+  }
+
+  private shopHtml(): string {
+    const turretCards = TURRET_ORDER.map((type) => {
+      const def = TURRET_DEFS[type];
+      const stats = [
+        `DMG ${def.damage}`,
+        `RANGE ${def.range}`,
+        `RATE ${def.fireRate}/S`,
+        def.splash ? `SPLASH ${def.splash}` : '',
+        def.chain ? `CHAIN ${def.chain}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      return `<div class="shop-card" data-shop-card="turret" data-type="${type}">
+        <div class="sc-head"><span class="sc-name">${def.name} TURRET</span><span class="sc-cost">${fmtNum(def.cost)} SCRAP</span></div>
+        <p class="sc-desc">${stats}</p>
+        <div class="sc-req" id="shop-req-${type}"></div>
+        <button class="btn" data-action="shop-turret" data-type="${type}" id="shop-btn-${type}">BUY</button>
+      </div>`;
+    }).join('');
+    return `
+      <div class="shop-panel">
+        <div class="shop-head shop-status">
+          <span id="shop-status">WORKSHOP CONSOLE · SHARED SCRAP IS SPENT BY THE WHOLE TEAM</span>
+          <span id="ws-range">IN RANGE</span>
+        </div>
+        <section class="shop-section">
+          <div class="shop-section-head"><h3>DEFENCES</h3><span id="shop-pad-count"></span></div>
+          <div class="shop-grid turrets-grid">${turretCards}</div>
+        </section>
+        <section class="shop-section">
+          <div class="shop-section-head"><h3>BARRICADES</h3><span id="shop-wall-count"></span></div>
+          <div class="shop-grid wall-grid">
+            <div class="shop-card wall-card" data-shop-card="wall">
+              <div class="sc-head"><span class="sc-name">WOODEN BARRICADE</span><span class="sc-cost">${fmtNum(WALL_COST)} SCRAP</span></div>
+              <p class="sc-desc">3× SURVIVOR WIDTH (90 PX) · ${fmtNum(WALL_HP)} HP · PLACED AROUND THE WORKSHOP YARD</p>
+              <div class="sc-req" id="shop-req-wall"></div>
+              <button class="btn" data-action="shop-wall" id="shop-btn-wall">BUY WALL</button>
+            </div>
+          </div>
+        </section>
+        <section class="shop-section">
+          <div class="shop-section-head"><h3>WORKSHOP SERVICES</h3><span>ALL PRICES PAID FROM TEAM SCRAP</span></div>
+          <div class="shop-grid services-grid">
+            <div class="shop-card service-card" data-shop-card="medkit">
+              <div class="sc-head"><span class="sc-name">FIELD MEDKIT</span><span class="sc-cost">${fmtNum(MEDKIT_COST)} SCRAP</span></div>
+              <p class="sc-desc">HEALS ${MEDKIT_HEAL} HP FOR YOUR SURVIVOR AT THE CONSOLE</p>
+              <div class="sc-req" id="shop-req-medkit"></div>
+              <button class="btn" data-action="shop-medkit" id="shop-btn-medkit">BUY MEDKIT</button>
+            </div>
+            <div class="shop-card service-card" data-shop-card="repair">
+              <div class="sc-head"><span class="sc-name">WORKSHOP REPAIR</span><span class="sc-cost" id="shop-cost-repair"></span></div>
+              <p class="sc-desc">RESTORES ${fmtNum(REPAIR_AMOUNT)} HP TO THE WORKSHOP</p>
+              <div class="sc-req" id="shop-req-repair"></div>
+              <button class="btn" data-action="ws-repair" id="ws-repair-btn">REPAIR</button>
+            </div>
+            <div class="shop-card service-card" data-shop-card="fixkit">
+              <div class="sc-head"><span class="sc-name">FIX KIT</span><span class="sc-cost">${fmtNum(FIX_KIT_COST)} SCRAP</span></div>
+              <p class="sc-desc">RESTORES 20% OF WORKSHOP MAXIMUM HP</p>
+              <div class="sc-req" id="shop-req-fixkit"></div>
+              <button class="btn" data-action="ws-fixkit" id="ws-fixkit-btn">USE FIX KIT</button>
+            </div>
+            <div class="shop-card service-card" data-shop-card="upgrade">
+              <div class="sc-head"><span class="sc-name">WORKSHOP UPGRADE</span><span class="sc-cost" id="shop-cost-upgrade"></span></div>
+              <p class="sc-desc">+${fmtNum(WORKSHOP_HP_PER_LEVEL)} MAX HP AND FULL REPAIR OF THE GAIN · MAX LV ${WORKSHOP_MAX_LEVEL}</p>
+              <div class="sc-req" id="shop-req-upgrade"></div>
+              <button class="btn" data-action="ws-upgrade" id="ws-upgrade-btn">UPGRADE</button>
+            </div>
+          </div>
+        </section>
+      </div>`;
+  }
+
+  private refreshWorkshopOverlay(snap: Snapshot, self: Snapshot['players'][number]): void {
+    const set = (id: string, text: string): void => {
+      const el = document.getElementById(id);
+      if (el && el.textContent !== text) el.textContent = text;
+    };
+    const btn = (id: string): HTMLButtonElement | null =>
+      document.getElementById(id) as HTMLButtonElement | null;
+    const ws = snap.workshop;
+    const near = !self.dead && Math.hypot(self.x - ws.x, self.y - ws.y) <= WORKSHOP_INTERACT_RANGE;
+    set('ws-scrap-big', fmtNum(snap.scrap));
+    set('ws-tech-big', fmtNum(this.tech.points));
+    const range = document.getElementById('ws-range');
+    if (range) {
+      range.textContent = near ? 'IN RANGE' : 'GET CLOSER';
+      range.classList.toggle('near', near);
+    }
+
+    const pads = activeTurretPlatforms(ws.x, ws.y, this.tech.unlocked);
+    const activePads = activePlatformCount(this.tech.unlocked);
+    const freePads = pads.filter(
+      (pad) => !snap.turrets.some((t) => Math.hypot(t.x - pad.x, t.y - pad.y) < 50),
+    ).length;
+    set(
+      'shop-pad-count',
+      `${activePads}/${TURRET_PLATFORM_TOTAL} TURRET PLATFORMS · ${freePads} FREE`,
+    );
+    const auto = this.tech.unlocked.includes('t_auto');
+    for (const type of TURRET_ORDER) {
+      const def = TURRET_DEFS[type];
+      const unlocked = this.tech.unlocked.includes(def.unlock);
+      const b = btn(`shop-btn-${type}`);
+      const req = document.getElementById(`shop-req-${type}`);
+      const card = document.querySelector<HTMLElement>(
+        `.shop-card[data-shop-card="turret"][data-type="${type}"]`,
+      );
+      if (card) card.classList.toggle('locked', !unlocked);
+      if (b) {
+        b.disabled = !near || !unlocked || freePads <= 0 || snap.scrap < def.cost;
+        b.textContent = !unlocked
+          ? 'LOCKED IN TECH TREE'
+          : !near
+            ? 'GET CLOSER'
+            : freePads <= 0
+              ? 'NO FREE PLATFORM'
+              : snap.scrap < def.cost
+                ? `NEED ${fmtNum(def.cost - snap.scrap)} MORE SCRAP`
+                : `BUY · ${fmtNum(def.cost)} SCRAP`;
+      }
+      set(
+        `shop-req-${type}`,
+        !unlocked
+          ? `LOCKED — RESEARCH ${TECH_MAP[def.unlock]?.name ?? def.unlock}`
+          : auto
+            ? 'AUTOMATED — FIRES ON ITS OWN'
+            : 'MANUAL — PRESS E NEAR IT TO OPERATE',
+      );
+      if (req) req.classList.toggle('ok', unlocked);
+    }
+
+    const wallUnlocked = this.tech.unlocked.includes('shop_wall');
+    const wallMaxed = snap.walls.length >= MAX_WALLS;
+    const wallCard = document.querySelector<HTMLElement>('.shop-card[data-shop-card="wall"]');
+    if (wallCard) wallCard.classList.toggle('locked', !wallUnlocked);
+    set('shop-wall-count', `${snap.walls.length}/${MAX_WALLS} BARRICADES PLACED`);
+    const wallBtn = btn('shop-btn-wall');
+    if (wallBtn) {
+      wallBtn.disabled = !near || !wallUnlocked || wallMaxed || snap.scrap < WALL_COST;
+      wallBtn.textContent = !wallUnlocked
+        ? 'LOCKED IN TECH TREE'
+        : !near
+          ? 'GET CLOSER'
+          : wallMaxed
+            ? 'WALL LIMIT REACHED'
+            : snap.scrap < WALL_COST
+              ? `NEED ${fmtNum(WALL_COST - snap.scrap)} MORE SCRAP`
+              : `BUY WALL · ${fmtNum(WALL_COST)} SCRAP`;
+    }
+    set(
+      'shop-req-wall',
+      !wallUnlocked
+        ? `LOCKED — RESEARCH ${TECH_MAP.shop_wall?.name ?? 'BARRICADES'}`
+        : wallMaxed
+          ? 'MAXIMUM BARRICADES PLACED'
+          : 'UNLOCKED — PLACED AROUND THE WORKSHOP YARD',
+    );
+
+    // Field medkits
+    const medUnlocked = this.tech.unlocked.includes('shop_medkit');
+    const medFull = self.hp >= self.maxHp;
+    const medCard = document.querySelector<HTMLElement>('.shop-card[data-shop-card="medkit"]');
+    if (medCard) medCard.classList.toggle('locked', !medUnlocked);
+    const medBtn = btn('shop-btn-medkit');
+    if (medBtn) {
+      medBtn.disabled = !near || !medUnlocked || medFull || snap.scrap < MEDKIT_COST;
+      medBtn.textContent = !medUnlocked
+        ? 'LOCKED IN TECH TREE'
+        : !near
+          ? 'GET CLOSER'
+          : medFull
+            ? 'HEALTH IS FULL'
+            : snap.scrap < MEDKIT_COST
+              ? `NEED ${fmtNum(MEDKIT_COST - snap.scrap)} MORE SCRAP`
+              : `BUY MEDKIT · ${fmtNum(MEDKIT_COST)}`;
+    }
+    set(
+      'shop-req-medkit',
+      !medUnlocked
+        ? `LOCKED — RESEARCH ${TECH_MAP.shop_medkit?.name ?? 'FIELD MEDKITS'}`
+        : medFull
+          ? 'YOUR SURVIVOR IS AT FULL HEALTH'
+          : `UNLOCKED — HEALS ${MEDKIT_HEAL} HP`,
+    );
+
+    // Workshop repairs, fix kits and upgrades
+    const repairUnlocked = this.tech.unlocked.includes('shop_repair');
+    const wsFull = ws.hp >= ws.maxHp;
+    const repairCost = Math.round(REPAIR_COST * (this.tech.unlocked.includes('ws2') ? 0.65 : 1));
+    set('shop-cost-repair', `${fmtNum(repairCost)} SCRAP`);
+    const repairCard = document.querySelector<HTMLElement>('.shop-card[data-shop-card="repair"]');
+    if (repairCard) repairCard.classList.toggle('locked', !repairUnlocked);
+    const repairBtn = btn('ws-repair-btn');
+    if (repairBtn) {
+      repairBtn.disabled = !near || !repairUnlocked || wsFull || snap.scrap < repairCost;
+      repairBtn.textContent = !repairUnlocked
+        ? 'LOCKED IN TECH TREE'
+        : !near
+          ? 'GET CLOSER'
+          : wsFull
+            ? 'WORKSHOP AT FULL HP'
+            : snap.scrap < repairCost
+              ? `NEED ${fmtNum(repairCost - snap.scrap)} MORE SCRAP`
+              : `REPAIR · ${fmtNum(repairCost)}`;
+    }
+    set(
+      'shop-req-repair',
+      !repairUnlocked
+        ? `LOCKED — RESEARCH ${TECH_MAP.shop_repair?.name ?? 'REPAIR CREW'}`
+        : `UNLOCKED — RESTORES ${fmtNum(REPAIR_AMOUNT)} HP${this.tech.unlocked.includes('ws2') ? ' · DAMAGE CONTROL −35% COST' : ''}`,
+    );
+
+    const fixCard = document.querySelector<HTMLElement>('.shop-card[data-shop-card="fixkit"]');
+    if (fixCard) fixCard.classList.toggle('locked', !repairUnlocked);
+    const fixBtn = btn('ws-fixkit-btn');
+    if (fixBtn) {
+      fixBtn.disabled = !near || !repairUnlocked || wsFull || snap.scrap < FIX_KIT_COST;
+      fixBtn.textContent = !repairUnlocked
+        ? 'LOCKED IN TECH TREE'
+        : !near
+          ? 'GET CLOSER'
+          : wsFull
+            ? 'WORKSHOP AT FULL HP'
+            : snap.scrap < FIX_KIT_COST
+              ? `NEED ${fmtNum(FIX_KIT_COST - snap.scrap)} MORE SCRAP`
+              : `USE FIX KIT · ${fmtNum(FIX_KIT_COST)}`;
+    }
+    set(
+      'shop-req-fixkit',
+      !repairUnlocked
+        ? `LOCKED — RESEARCH ${TECH_MAP.shop_repair?.name ?? 'REPAIR CREW'}`
+        : `UNLOCKED — RESTORES ${Math.round(0.2 * ws.maxHp)} HP (20% MAX)`,
+    );
+
+    const upCost = WORKSHOP_UPGRADE_COST * ws.level;
+    const upMaxed = ws.level >= WORKSHOP_MAX_LEVEL;
+    set('shop-cost-upgrade', upMaxed ? 'MAX LEVEL' : `${fmtNum(upCost)} SCRAP`);
+    const upBtn = btn('ws-upgrade-btn');
+    if (upBtn) {
+      upBtn.disabled = !near || upMaxed || snap.scrap < upCost;
+      upBtn.textContent = upMaxed
+        ? 'MAX LEVEL'
+        : !near
+          ? 'GET CLOSER'
+          : snap.scrap < upCost
+            ? `NEED ${fmtNum(upCost - snap.scrap)} MORE SCRAP`
+            : `UPGRADE · ${fmtNum(upCost)}`;
+    }
+    set(
+      'shop-req-upgrade',
+      upMaxed
+        ? `WORKSHOP AT MAX LEVEL ${WORKSHOP_MAX_LEVEL}`
+        : `LV ${ws.level} → LV ${ws.level + 1} · +${fmtNum(WORKSHOP_HP_PER_LEVEL)} MAX HP`,
+    );
+  }
+
+  private techHtml(): string {
     const nodes = TECH_NODES.map((n) => {
       const owned = this.tech.unlocked.includes(n.id);
       const avail = !owned && n.requires.every((r) => this.tech.unlocked.includes(r));
@@ -1020,38 +1209,26 @@ export class UI {
       })
       .join('');
 
-    this.overlays.innerHTML = `
-      <div class="overlay" id="tech-overlay">
-        <div class="tech-shell">
-          <header class="tech-top">
-            <div>
-              <div class="kicker">TECH TREE · WORKSHOP RESEARCH</div>
-              <h2>THE WORKSHOP</h2>
+    return `
+      <div class="tech-wrap">
+        <div class="tech-body">
+          <div class="tech-stage" id="tech-stage">
+            <div class="tech-graph" id="tech-graph">
+              <svg class="tech-links" viewBox="0 0 1060 560" preserveAspectRatio="none">${lines.join('')}</svg>
+              ${nodeHtml}
             </div>
-            <div class="tech-points"><span>TECH POINTS</span><b id="tech-points-big">${fmtNum(this.tech.points)}</b></div>
-            <button class="btn icon-btn tech-close" data-action="close-tech">X</button>
-          </header>
-          <div class="tech-body">
-            <div class="tech-stage" id="tech-stage">
-              <div class="tech-graph" id="tech-graph">
-                <svg class="tech-links" viewBox="0 0 1060 560" preserveAspectRatio="none">${lines.join('')}</svg>
-                ${nodeHtml}
-              </div>
-            </div>
-          </div>
-          <div id="tech-detail" class="tech-detail"></div>
-          <div class="tech-legend">
-            ${Object.entries(TECH_BRANCH_LABELS)
-              .map(
-                ([branch, label]) =>
-                  `<span><i style="background:${TECH_BRANCH_COLORS[branch as keyof typeof TECH_BRANCH_COLORS]}"></i>${label}</span>`,
-              )
-              .join('')}
           </div>
         </div>
+        <div id="tech-detail" class="tech-detail"></div>
+        <div class="tech-legend">
+          ${Object.entries(TECH_BRANCH_LABELS)
+            .map(
+              ([branch, label]) =>
+                `<span><i style="background:${TECH_BRANCH_COLORS[branch as keyof typeof TECH_BRANCH_COLORS]}"></i>${label}</span>`,
+            )
+            .join('')}
+        </div>
       </div>`;
-    this.updateTechOverlay();
-    window.requestAnimationFrame(() => this.fitTechGraph());
   }
 
   /** Scale the fixed 1060x560 research graph so every node stays on screen. */
@@ -1067,9 +1244,9 @@ export class UI {
   }
 
   private updateTechOverlay(): void {
-    const overlay = document.getElementById('tech-overlay');
-    if (!overlay) return;
-    const big = document.getElementById('tech-points-big');
+    const overlay = document.getElementById('workshop-overlay');
+    if (!overlay || this.workshopTab !== 'tech') return;
+    const big = document.getElementById('ws-tech-big');
     if (big && big.textContent !== fmtNum(this.tech.points)) big.textContent = fmtNum(this.tech.points);
 
     for (const btn of Array.from(overlay.querySelectorAll<HTMLElement>('.tech-node'))) {
@@ -1095,8 +1272,8 @@ export class UI {
     const detail = document.getElementById('tech-detail');
     if (!detail) return;
 
-    // Rebuild the detail panel only when the selected node changes. Rewriting
-    // it on every snapshot destroyed the Research button mid-click.
+    // Rebuild the detail panel only when the selected node changes so a click
+    // on Research is not lost to a snapshot refresh mid-press.
     if (detail.dataset.node !== node.id) {
       detail.dataset.node = node.id;
       const reqs = node.requires.length
@@ -1129,10 +1306,7 @@ export class UI {
   showGameOver(snap: Snapshot, isHost: boolean, entries: LeaderboardEntry[]): void {
     if (this.gameOverOpen) return;
     this.gameOverOpen = true;
-    this.techOpen = false;
-    this.buildOpen = false;
-    this.buildType = null;
-    this.cb.selectBuild(null);
+    this.workshopOpen = false;
     const self = snap.players.find((p) => p.id === this.youId);
     const won = snap.victory;
     this.overlays.innerHTML = `
@@ -1205,16 +1379,11 @@ export class UI {
   }
 
   escape(): void {
-    if (this.techOpen) {
-      this.closeTech();
+    if (this.workshopOpen) {
+      this.closeWorkshop();
       return;
     }
     if (this.gameOverOpen) return;
-    if (this.buildType) {
-      this.buildType = null;
-      this.cb.selectBuild(null);
-      this.toggleBuild(false);
-    }
   }
 
   currentMode(): GameMode {

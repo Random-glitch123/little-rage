@@ -90,21 +90,13 @@ async function serveStatic(
 
 const httpServer = createServer((req, res) => {
   const url = req.url || '/';
-  if (url === '/warm' || url.startsWith('/warm?')) {
-    // Tiny keep-alive response for uptime cronjobs: do not serve the client bundle.
-    const body = JSON.stringify({
-      ok: true,
-      service: 'little-rage',
-      status: 'warm',
-      uptime: Math.round(process.uptime()),
-      rooms: rooms.size,
-    });
+  if (url === '/warm' || url.startsWith('/warm?') || url === '/wake' || url.startsWith('/wake?')) {
+    // Tiny keep-alive response for uptime cronjobs: plain text only.
     res.writeHead(200, {
-      'content-type': 'application/json; charset=utf-8',
+      'content-type': 'text/plain; charset=utf-8',
       'cache-control': 'no-store',
-      'content-length': Buffer.byteLength(body),
     });
-    res.end(req.method === 'HEAD' ? undefined : body);
+    res.end(req.method === 'HEAD' ? undefined : 'ok\n');
     return;
   }
   if (url === '/health') {
@@ -196,7 +188,12 @@ wss.on('connection', (ws) => {
     } else if (msg.t === 'chat') {
       if (now - client.lastChat < 250) return;
       client.lastChat = now;
-    } else if (msg.t === 'turret_build' || msg.t === 'turret_upgrade' || msg.t === 'turret_remove') {
+    } else if (
+      msg.t === 'turret_build' ||
+      msg.t === 'turret_remove' ||
+      msg.t === 'wall_build' ||
+      msg.t === 'shop_buy'
+    ) {
       if (now - client.lastBuild < 100) return;
       client.lastBuild = now;
     }

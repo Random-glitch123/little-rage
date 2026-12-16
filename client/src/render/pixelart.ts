@@ -462,17 +462,12 @@ function drawPlayer(ctx: Ctx, idx: number, frame: number): void {
 // ---------------------------------------------------------------- turrets
 
 function drawTurret(ctx: Ctx, type: TurretType): void {
-  const automatic = type.startsWith('auto');
-  const barrel = type.includes('heavy') ? 6 : type.includes('fire') ? 4 : 3;
-  const kind = type.includes('heavy')
-    ? 'heavy'
-    : type.includes('fire')
-      ? 'fire'
-      : type.includes('arc')
-        ? 'arc'
-        : 'bullet';
-  const accent = automatic ? '#ffb347' : '#ff4b3e';
-  const accentDark = automatic ? '#8f5c16' : '#8a1d18';
+  const kind = type === 'heavy' ? 'heavy' : type === 'flame' ? 'fire' : type === 'arc' ? 'arc' : 'bullet';
+  const barrel = kind === 'heavy' ? 6 : kind === 'fire' ? 4 : 3;
+  const accent =
+    kind === 'heavy' ? '#ff8a3d' : kind === 'fire' ? '#ffb347' : kind === 'arc' ? '#6fb8ff' : '#ff4b3e';
+  const accentDark =
+    kind === 'heavy' ? '#8a4a16' : kind === 'fire' ? '#8f5c16' : kind === 'arc' ? '#274a6a' : '#8a1d18';
   const steel = '#3c4046';
   const steelLight = '#666d76';
   const steelDark = '#1d2024';
@@ -918,16 +913,7 @@ export function ensurePixelArt(scene: Phaser.Scene): void {
     }
   }
 
-  const turretTypes: TurretType[] = [
-    'manual',
-    'manual_heavy',
-    'manual_fire',
-    'manual_arc',
-    'auto',
-    'auto_heavy',
-    'auto_fire',
-    'auto_arc',
-  ];
+  const turretTypes: TurretType[] = ['light', 'heavy', 'flame', 'arc'];
   for (const type of turretTypes) {
     makeCanvas(scene, turretKey(type), 40, 40, (ctx) => drawTurret(ctx, type));
   }

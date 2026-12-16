@@ -1,12 +1,14 @@
 import {
   BASE_SPEED,
+  ENDLESS_STRENGTH_INTERVAL,
   FIX_KIT_COST,
   FIX_KIT_FRACTION,
   FLASHLIGHT_RANGE,
   FLASHLIGHT_SPREAD,
   FRIENDLY_FIRE_MULT,
-  MAX_TURRETS,
-  MAX_TURRETS_PER_PLAYER,
+  MAX_WALLS,
+  MEDKIT_COST,
+  MEDKIT_HEAL,
   MAX_ZOMBIES_ALIVE,
   PLAYER_MAX_HP,
   PLAYER_REGEN_DELAY,
@@ -26,6 +28,10 @@ import {
   TURRET_REPAIR_COST,
   TURRET_REPAIR_FRACTION,
   TURRET_REMOVE_REFUND,
+  WALL_COST,
+  WALL_HP,
+  WALL_LENGTH,
+  WALL_THICKNESS,
   WAVE_DEFAULT,
   WEAPON,
   WORKSHOP_BASE_HP,
@@ -58,20 +64,27 @@ import {
 import {
   TURRET_DEFS,
   TURRET_HP,
-  TURRET_UPGRADE_MAX,
-  turretDamage,
-  turretFireRate,
-  turretRange,
-  turretUpgradeCost,
+  activeTurretPlatforms,
+  turretTechDamageMult,
 } from '../turrets';
+import {
+  collideWallCircle,
+  closestPointOnSegment,
+  raySegmentDistance,
+  segmentDistance,
+  wallAngleForPlayer,
+  wallSegment,
+} from '../walls';
 import { TECH_MAP, techAvailable } from '../tech';
 import {
   TIERS,
   difficultyMultiplier,
   endlessClusterRate,
+  endlessClusterSize,
+  endlessStrengthMultiplier,
   pickTier,
-  strengthMultiplier,
   waveSpawnDuration,
+  waveStrengthMultiplier,
   waveZombieCount,
 } from '../zombies';
 import type {
@@ -88,6 +101,7 @@ import type {
   TechState,
   TurretSnap,
   TurretType,
+  WallSnap,
   WorkshopSnap,
   ZombieSnap,
   ZombieTier,
@@ -101,7 +115,6 @@ export interface SimPlayer {
   angle: number;
   input: InputState;
   hp: number;
-  scrap: number;
   kills: number;
   dead: boolean;
   respawnAt: number;
@@ -141,12 +154,20 @@ interface Turret {
   angle: number;
   hp: number;
   maxHp: number;
-  level: number;
   fireCd: number;
   operator: string | null;
   targetId: number | null;
   retarget: number;
   firing: boolean;
+}
+
+interface Wall {
+  id: number;
+  x: number;
+  y: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
 }
 
 interface WorldPickup {
@@ -220,20 +241,27 @@ export class GameSim {
   waveKilled = 0;
   interLeft = 0;
   spawnAcc = 0;
-  lastStrengthNotice = 100;
+  private lastStrengthMult = 1;
   private lastWorkshopHitAt = -999;
+
+  /** Team-shared scrap: everyone contributes and spends this pool. */
+  scrap = START_SCRAP;
 
   players = new Map<string, SimPlayer>();
   zombies = new Map<number, Zombie>();
   turrets = new Map<number, Turret>();
+  walls = new Map<number, Wall>();
   pickups: WorldPickup[] = [];
   events: GameEvent[] = [];
+  /** Events emitted by client handlers are carried into the next simulation tick. */
+  private pendingEvents: GameEvent[] = [];
 
   workshop: { x: number; y: number; hp: number; maxHp: number; level: number };
   tech: TechState;
 
   private zid = 1;
   private tid = 1;
+  private wid = 1;
   private pickupId = 1;
   private lootTimer = LOOT_SPAWN_INTERVAL * 0.45;
 
@@ -297,7 +325,6 @@ export class GameSim {
       angle: 0,
       input: { moveX: 0, moveY: 0, angle: 0, fire: false },
       hp: this.maxHpFor(null),
-      scrap: START_SCRAP,
       kills: 0,
       dead: false,
       respawnAt: 0,
@@ -402,19 +429,20 @@ export class GameSim {
     return this.hasTech('ws2') ? 0.65 : 1;
   }
 
-  private turretDamageMult(def: (typeof TURRET_DEFS)[TurretType]): number {
-    let mult = 1;
-    if (def.category === 'manual' && this.hasTech('man5')) mult *= 1.35;
-    if (def.category === 'automatic' && this.hasTech('auto6')) mult *= 1.35;
-    return mult;
+  /** Turret damage bonus from the linear turret tech line (additive). */
+  private turretDamageMult(): number {
+    return turretTechDamageMult(this.tech.unlocked);
   }
 
-  private turretRangeMult(def: (typeof TURRET_DEFS)[TurretType]): number {
-    return def.category === 'automatic' && this.hasTech('auto5') ? 1.15 : 1;
+  private isTurretAuto(): boolean {
+    return this.hasTech('t_auto');
   }
 
-  private turretFireRateMult(def: (typeof TURRET_DEFS)[TurretType]): number {
-    return def.category === 'automatic' && this.hasTech('auto5') ? 1.25 : 1;
+  /** Current zombie scaling (HP + damage). */
+  strengthMult(): number {
+    return this.gameMode === 'wave'
+      ? waveStrengthMultiplier(this.wave)
+      : endlessStrengthMultiplier(this.t);
   }
 
   unlockTech(playerId: string, nodeId: string): boolean {
@@ -423,13 +451,13 @@ export class GameSim {
     if (!p || !node || p.dead || this.phase === 'gameover') return false;
     // Research is only available at the workshop console.
     if (d2(p.x, p.y, this.workshop.x, this.workshop.y) > WORKSHOP_INTERACT_RANGE ** 2) {
-      this.events.push({ k: 'deny', x: p.x, y: p.y });
+      this.queueEvent({ k: 'deny', x: p.x, y: p.y });
       return false;
     }
     if (this.hasTech(nodeId)) return false;
     if (techAvailable(node, new Set(this.tech.unlocked)) === false) return false;
     if (this.tech.points < node.cost) {
-      this.events.push({ k: 'deny', x: p.x, y: p.y });
+      this.queueEvent({ k: 'deny', x: p.x, y: p.y });
       return false;
     }
     this.tech.points -= node.cost;
@@ -453,7 +481,10 @@ export class GameSim {
         else other.mag = Math.min(this.magSizeFor(other), other.mag + 4);
       }
     }
-    this.events.push({ k: 'tech_unlocked', node: nodeId });
+    if (nodeId === 't_auto') {
+      for (const t of this.turrets.values()) this.clearOperator(t);
+    }
+    this.queueEvent({ k: 'tech_unlocked', node: nodeId });
     return true;
   }
 
@@ -463,37 +494,64 @@ export class GameSim {
     const p = this.players.get(playerId);
     if (!p || p.dead) return;
     if (d2(p.x, p.y, this.workshop.x, this.workshop.y) > WORKSHOP_INTERACT_RANGE ** 2) {
-      this.events.push({ k: 'deny', x: p.x, y: p.y });
+      this.queueEvent({ k: 'deny', x: p.x, y: p.y });
+      return;
+    }
+    if (kind !== 'upgrade' && !this.hasTech('shop_repair')) {
+      this.deny(p);
       return;
     }
     if (kind === 'repair') {
       const cost = Math.round(REPAIR_COST * this.repairDiscount());
       if (this.workshop.hp >= this.workshop.maxHp) return this.deny(p);
-      if (p.scrap < cost) return this.deny(p);
-      p.scrap -= cost;
+      if (this.scrap < cost) return this.deny(p);
+      this.scrap -= cost;
       this.workshop.hp = Math.min(this.workshop.maxHp, this.workshop.hp + REPAIR_AMOUNT);
-      this.events.push({ k: 'repair', x: this.workshop.x, y: this.workshop.y });
+      this.queueEvent({ k: 'repair', x: this.workshop.x, y: this.workshop.y });
       return;
     }
     if (kind === 'fixkit') {
       if (this.workshop.hp >= this.workshop.maxHp) return this.deny(p);
-      if (p.scrap < FIX_KIT_COST) return this.deny(p);
-      p.scrap -= FIX_KIT_COST;
+      if (this.scrap < FIX_KIT_COST) return this.deny(p);
+      this.scrap -= FIX_KIT_COST;
       this.workshop.hp = Math.min(
         this.workshop.maxHp,
         this.workshop.hp + this.workshop.maxHp * FIX_KIT_FRACTION,
       );
-      this.events.push({ k: 'repair', x: this.workshop.x, y: this.workshop.y });
+      this.queueEvent({ k: 'repair', x: this.workshop.x, y: this.workshop.y });
       return;
     }
     if (this.workshop.level >= WORKSHOP_MAX_LEVEL) return this.deny(p);
     const cost = WORKSHOP_UPGRADE_COST * this.workshop.level;
-    if (p.scrap < cost) return this.deny(p);
-    p.scrap -= cost;
+    if (this.scrap < cost) return this.deny(p);
+    this.scrap -= cost;
     this.workshop.level++;
     this.workshop.maxHp += WORKSHOP_HP_PER_LEVEL;
     this.workshop.hp = Math.min(this.workshop.maxHp, this.workshop.hp + WORKSHOP_HP_PER_LEVEL);
-    this.events.push({ k: 'repair', x: this.workshop.x, y: this.workshop.y });
+    this.queueEvent({ k: 'repair', x: this.workshop.x, y: this.workshop.y });
+  }
+
+  buyMedkit(playerId: string): boolean {
+    const p = this.players.get(playerId);
+    if (!p || p.dead || this.phase === 'gameover') return false;
+    if (d2(p.x, p.y, this.workshop.x, this.workshop.y) > WORKSHOP_INTERACT_RANGE ** 2) {
+      this.deny(p);
+      return false;
+    }
+    if (!this.hasTech('shop_medkit') || p.hp >= this.maxHpFor(p)) {
+      this.deny(p);
+      return false;
+    }
+    if (this.scrap < MEDKIT_COST) {
+      this.deny(p);
+      return false;
+    }
+    this.scrap -= MEDKIT_COST;
+    const before = p.hp;
+    p.hp = Math.min(this.maxHpFor(p), p.hp + MEDKIT_HEAL);
+    const healed = Math.round(p.hp - before);
+    this.queueEvent({ k: 'pickup', x: p.x, y: p.y, kind: 'medkit', amount: healed });
+    return true;
   }
 
   // ---------------------------------------------------------------- turrets
@@ -506,50 +564,58 @@ export class GameSim {
       this.deny(p);
       return false;
     }
-    if (this.turrets.size >= MAX_TURRETS) {
+    // Turrets are purchased at the workshop console.
+    if (d2(p.x, p.y, this.workshop.x, this.workshop.y) > WORKSHOP_INTERACT_RANGE ** 2) {
       this.deny(p);
       return false;
     }
-    let owned = 0;
-    for (const t of this.turrets.values()) if (t.owner === playerId) owned++;
-    if (owned >= MAX_TURRETS_PER_PLAYER) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
       this.deny(p);
       return false;
     }
-    if (d2(p.x, p.y, x, y) > 700 * 700) {
-      this.deny(p);
-      return false;
+    const platforms = activeTurretPlatforms(
+      this.workshop.x,
+      this.workshop.y,
+      this.tech.unlocked,
+    );
+    let pad: { index: number; x: number; y: number } | null = null;
+    let best = 52 * 52;
+    for (const candidate of platforms) {
+      const d = d2(x, y, candidate.x, candidate.y);
+      if (d < best) {
+        best = d;
+        pad = candidate;
+      }
     }
-    if (!circleClearOfWalls(this.map, x, y, 20)) {
-      this.deny(p);
-      return false;
-    }
-    if (d2(x, y, this.workshop.x, this.workshop.y) < (WORKSHOP_RADIUS + 34) ** 2) {
+    if (!pad) {
       this.deny(p);
       return false;
     }
     for (const t of this.turrets.values()) {
-      if (d2(x, y, t.x, t.y) < 52 * 52) {
+      if (d2(pad.x, pad.y, t.x, t.y) < 58 * 58) {
         this.deny(p);
         return false;
       }
     }
-    if (p.scrap < def.cost) {
+    if (!circleClearOfWalls(this.map, pad.x, pad.y, 20)) {
       this.deny(p);
       return false;
     }
-    p.scrap -= def.cost;
-    const angle = Math.atan2(y - p.y, x - p.x);
+    if (this.scrap < def.cost) {
+      this.deny(p);
+      return false;
+    }
+    this.scrap -= def.cost;
+    const angle = Math.atan2(pad.y - p.y, pad.x - p.x);
     const turret: Turret = {
       id: this.tid++,
       owner: p.id,
       type,
-      x,
-      y,
+      x: pad.x,
+      y: pad.y,
       angle,
       hp: TURRET_HP,
       maxHp: TURRET_HP,
-      level: 0,
       fireCd: 0,
       operator: null,
       targetId: null,
@@ -557,25 +623,8 @@ export class GameSim {
       firing: false,
     };
     this.turrets.set(turret.id, turret);
-    this.events.push({ k: 'build', x, y, type });
+    this.queueEvent({ k: 'build', x: turret.x, y: turret.y, type });
     return true;
-  }
-
-  upgradeTurret(playerId: string, turretId: number): void {
-    const p = this.players.get(playerId);
-    const t = this.turrets.get(turretId);
-    if (!p || !t || p.dead) return;
-    if (d2(p.x, p.y, t.x, t.y) > 130 * 130) return this.deny(p);
-    if (t.level >= TURRET_UPGRADE_MAX) return this.deny(p);
-    const def = TURRET_DEFS[t.type];
-    const cost = turretUpgradeCost(t.type, t.level);
-    if (p.scrap < cost) return this.deny(p);
-    p.scrap -= cost;
-    t.level++;
-    t.maxHp += 100;
-    t.hp = Math.min(t.maxHp, t.hp + 100);
-    this.events.push({ k: 'build', x: t.x, y: t.y, type: t.type });
-    void def;
   }
 
   removeTurret(playerId: string, turretId: number): void {
@@ -584,10 +633,10 @@ export class GameSim {
     if (!p || !t) return;
     if (d2(p.x, p.y, t.x, t.y) > 150 * 150) return this.deny(p);
     const refund = Math.round(TURRET_DEFS[t.type].cost * TURRET_REMOVE_REFUND);
-    p.scrap += refund;
+    this.scrap += refund;
     this.clearOperator(t);
     this.turrets.delete(t.id);
-    this.events.push({ k: 'repair', x: t.x, y: t.y });
+    this.queueEvent({ k: 'repair', x: t.x, y: t.y });
   }
 
   private toggleOperate(p: SimPlayer): void {
@@ -597,10 +646,10 @@ export class GameSim {
       p.operatingTurret = null;
       return;
     }
+    if (this.isTurretAuto()) return this.deny(p);
     let best: Turret | null = null;
     let bd = 120 * 120;
     for (const t of this.turrets.values()) {
-      if (TURRET_DEFS[t.type].category !== 'manual') continue;
       if (t.operator && t.operator !== p.id) continue;
       const d = d2(p.x, p.y, t.x, t.y);
       if (d < bd) {
@@ -626,21 +675,122 @@ export class GameSim {
       this.repairWorkshop(p.id, 'repair');
       return;
     }
-    let best: Turret | null = null;
-    let bd = 130 * 130;
+    if (!this.hasTech('shop_repair')) return this.deny(p);
+    let bestTurret: Turret | null = null;
+    let bestWall: Wall | null = null;
+    let bd = 140 * 140;
     for (const t of this.turrets.values()) {
       if (t.hp >= t.maxHp) continue;
       const d = d2(p.x, p.y, t.x, t.y);
       if (d < bd) {
         bd = d;
-        best = t;
+        bestTurret = t;
+        bestWall = null;
       }
     }
-    if (!best) return this.deny(p);
-    if (p.scrap < TURRET_REPAIR_COST) return this.deny(p);
-    p.scrap -= TURRET_REPAIR_COST;
-    best.hp = Math.min(best.maxHp, best.hp + best.maxHp * TURRET_REPAIR_FRACTION);
-    this.events.push({ k: 'repair', x: best.x, y: best.y });
+    for (const w of this.walls.values()) {
+      if (w.hp >= w.maxHp) continue;
+      const cp = closestPointOnSegment(p.x, p.y, wallSegment(w.x, w.y, w.angle));
+      if (cp.distSq < bd) {
+        bd = cp.distSq;
+        bestWall = w;
+        bestTurret = null;
+      }
+    }
+    if (!bestTurret && !bestWall) return this.deny(p);
+    if (this.scrap < TURRET_REPAIR_COST) return this.deny(p);
+    this.scrap -= TURRET_REPAIR_COST;
+    if (bestTurret) {
+      bestTurret.hp = Math.min(
+        bestTurret.maxHp,
+        bestTurret.hp + bestTurret.maxHp * TURRET_REPAIR_FRACTION,
+      );
+      this.queueEvent({ k: 'repair', x: bestTurret.x, y: bestTurret.y });
+    } else if (bestWall) {
+      bestWall.hp = Math.min(bestWall.hp + bestWall.maxHp * TURRET_REPAIR_FRACTION, bestWall.maxHp);
+      this.queueEvent({ k: 'repair', x: bestWall.x, y: bestWall.y });
+    }
+  }
+
+  // ----------------------------------------------------------------- walls
+
+  buildWall(playerId: string, x: number, y: number): boolean {
+    const p = this.players.get(playerId);
+    if (!p || p.dead || this.phase === 'gameover') return false;
+    if (d2(p.x, p.y, this.workshop.x, this.workshop.y) > WORKSHOP_INTERACT_RANGE ** 2) {
+      this.deny(p);
+      return false;
+    }
+    if (!this.hasTech('shop_wall') || this.walls.size >= MAX_WALLS) {
+      this.deny(p);
+      return false;
+    }
+    if (!Number.isFinite(x) || !Number.isFinite(y) || this.scrap < WALL_COST) {
+      this.deny(p);
+      return false;
+    }
+    if (d2(p.x, p.y, x, y) > 420 * 420) {
+      this.deny(p);
+      return false;
+    }
+    if (d2(x, y, this.workshop.x, this.workshop.y) < (WORKSHOP_RADIUS + 18) ** 2) {
+      this.deny(p);
+      return false;
+    }
+    if (!circleClearOfWalls(this.map, x, y, 18)) {
+      this.deny(p);
+      return false;
+    }
+    for (const platform of activeTurretPlatforms(this.workshop.x, this.workshop.y, this.tech.unlocked)) {
+      if (d2(x, y, platform.x, platform.y) < 44 * 44) {
+        this.deny(p);
+        return false;
+      }
+    }
+    const angle = wallAngleForPlayer(p.angle);
+    const seg = wallSegment(x, y, angle, WALL_LENGTH);
+    for (const existing of this.walls.values()) {
+      const existingSeg = wallSegment(existing.x, existing.y, existing.angle, WALL_LENGTH);
+      if (segmentDistance(seg, existingSeg) < WALL_THICKNESS + 10) {
+        this.deny(p);
+        return false;
+      }
+    }
+    this.scrap -= WALL_COST;
+    const wall: Wall = {
+      id: this.wid++,
+      x,
+      y,
+      angle,
+      hp: WALL_HP,
+      maxHp: WALL_HP,
+    };
+    this.walls.set(wall.id, wall);
+    this.queueEvent({ k: 'wall_build', x, y, angle });
+    return true;
+  }
+
+  private raycastBarricades(
+    px: number,
+    py: number,
+    dx: number,
+    dy: number,
+    range: number,
+  ): number | null {
+    let best: number | null = null;
+    for (const w of this.walls.values()) {
+      const seg = wallSegment(w.x, w.y, w.angle, WALL_LENGTH);
+      const hit = raySegmentDistance(px, py, dx, dy, range, seg);
+      if (hit !== null && (best === null || hit < best)) best = hit;
+    }
+    return best;
+  }
+
+  private damageWall(w: Wall, dmg: number): void {
+    w.hp -= dmg;
+    if (w.hp > 0) return;
+    this.walls.delete(w.id);
+    this.events.push({ k: 'wall_down', x: w.x, y: w.y });
   }
 
   // ------------------------------------------------------------------- tick
@@ -648,17 +798,8 @@ export class GameSim {
   tick(dt: number): void {
     this.t += dt;
     this.tickCount++;
-    this.events = [];
-
-    const pct = Math.round(strengthMultiplier(this.t) * 100);
-    while (this.lastStrengthNotice + 25 <= pct) {
-      this.lastStrengthNotice += 25;
-      this.events.push({
-        k: 'strength',
-        percent: this.lastStrengthNotice,
-        mult: strengthMultiplier(this.t),
-      });
-    }
+    this.events = this.pendingEvents;
+    this.pendingEvents = [];
 
     if (this.phase === 'gameover') {
       this.decayPickups(dt);
@@ -666,6 +807,15 @@ export class GameSim {
     }
 
     this.updateMode(dt);
+    const strength = this.strengthMult();
+    if (strength > this.lastStrengthMult + 1e-9) {
+      this.lastStrengthMult = strength;
+      this.events.push({
+        k: 'strength',
+        percent: Math.round(strength * 100),
+        mult: strength,
+      });
+    }
     for (const p of this.players.values()) this.updatePlayer(p, dt);
     this.updateTurrets(dt);
     this.updateZombies(dt);
@@ -709,10 +859,7 @@ export class GameSim {
     while (this.spawnAcc >= 1 && this.zombies.size < MAX_ZOMBIES_ALIVE) {
       this.spawnAcc -= 1;
       const zone = Math.floor(Math.random() * Math.max(1, this.map.spawns.length));
-      const cluster =
-        2 +
-        Math.floor(Math.random() * 3) +
-        Math.min(2, Math.floor((strengthMultiplier(this.t) - 1) / 1.5));
+      const cluster = endlessClusterSize(this.t, Math.random);
       for (let i = 0; i < cluster && this.zombies.size < MAX_ZOMBIES_ALIVE; i++) {
         this.spawnOne(zone, 160);
       }
@@ -794,6 +941,7 @@ export class GameSim {
       }
       stepCircle(p, mx, my, this.speedFor(p), dt);
       collideCircle(this.map, p, PLAYER_RADIUS);
+      for (const w of this.walls.values()) collideWallCircle(p, PLAYER_RADIUS, w);
       p.angle = p.input.angle;
     }
 
@@ -834,10 +982,13 @@ export class GameSim {
     p.mag--;
     const dx = Math.cos(p.angle);
     const dy = Math.sin(p.angle);
-    const wall = raycastWalls(this.map, p.x, p.y, dx, dy, WEAPON.range);
-    const zHit = this.rayZombie(p.x, p.y, dx, dy, wall ?? WEAPON.range);
-    const pHit = this.rayPlayer(p.x, p.y, dx, dy, wall ?? WEAPON.range, p.id);
-    let end = wall ?? WEAPON.range;
+    const mapWall = raycastWalls(this.map, p.x, p.y, dx, dy, WEAPON.range);
+    const barricade = this.raycastBarricades(p.x, p.y, dx, dy, WEAPON.range);
+    const wall = Math.min(mapWall ?? Infinity, barricade ?? Infinity);
+    const wallDist = wall <= WEAPON.range ? wall : null;
+    const zHit = this.rayZombie(p.x, p.y, dx, dy, wallDist ?? WEAPON.range);
+    const pHit = this.rayPlayer(p.x, p.y, dx, dy, wallDist ?? WEAPON.range, p.id);
+    let end = wallDist ?? WEAPON.range;
     let target: Zombie | null = null;
     let friendly: SimPlayer | null = null;
     if (zHit && zHit.dist < end) {
@@ -988,7 +1139,7 @@ export class GameSim {
     if (this.zombies.size >= MAX_ZOMBIES_ALIVE) return;
     if (!this.map.spawns.length) return;
 
-    const mult = strengthMultiplier(this.t);
+    const mult = this.strengthMult();
     const diff = difficultyMultiplier(this.players.size);
     const progress = this.gameMode === 'wave' ? this.wave : this.t / 75;
     const tier = pickTier(progress, Math.random);
@@ -1014,7 +1165,7 @@ export class GameSim {
       hp: def.hp * mult * diff,
       maxHp: def.hp * mult * diff,
       tier,
-      speed: def.speed * Math.min(2.6, mult),
+      speed: def.speed,
       radius: def.radius,
       damage: def.damage * mult * diff,
       hit: 0,
@@ -1057,6 +1208,16 @@ export class GameSim {
       const workshopRange = WORKSHOP_RADIUS + z.radius + 8;
       const turretRange = 20 + z.radius + 8;
 
+      let nearWall: Wall | null = null;
+      let wallDist = (z.radius + WALL_THICKNESS / 2 + 12) ** 2;
+      for (const w of this.walls.values()) {
+        const cp = closestPointOnSegment(z.x, z.y, wallSegment(w.x, w.y, w.angle));
+        if (cp.distSq < wallDist) {
+          wallDist = cp.distSq;
+          nearWall = w;
+        }
+      }
+
       let attacked = false;
       if (turret && Math.hypot(turret.x - z.x, turret.y - z.y) <= turretRange) {
         attacked = true;
@@ -1069,6 +1230,13 @@ export class GameSim {
             this.turrets.delete(turret.id);
             this.events.push({ k: 'build', x: turret.x, y: turret.y, type: turret.type });
           }
+        }
+      } else if (nearWall) {
+        attacked = true;
+        if (z.attackCd <= 0) {
+          z.attackCd = 0.9;
+          this.damageWall(nearWall, z.damage * 0.75);
+          this.events.push({ k: 'hit', x: nearWall.x, y: nearWall.y });
         }
       } else if (targetIsPlayer && targetDist <= playerRange) {
         attacked = true;
@@ -1126,6 +1294,7 @@ export class GameSim {
       z.vy += (my * z.speed - z.vy) * blend;
       stepCircle(z, z.vx / (z.speed || 1), z.vy / (z.speed || 1), z.speed, dt);
       collideCircle(this.map, z, z.radius);
+      for (const w of this.walls.values()) collideWallCircle(z, z.radius, w);
 
       const wdx = z.x - this.workshop.x;
       const wdy = z.y - this.workshop.y;
@@ -1259,10 +1428,8 @@ export class GameSim {
     const def = TIERS[z.tier];
     const owner = ownerId ? this.players.get(ownerId) : undefined;
     const scrap = Math.round(def.scrap * this.scrapMult());
-    if (owner) {
-      owner.kills++;
-      owner.scrap += scrap;
-    }
+    if (owner) owner.kills++;
+    this.scrap += scrap;
     this.waveKilled++;
     this.events.push({
       k: 'kill',
@@ -1311,7 +1478,7 @@ export class GameSim {
         break;
       case 'scrap':
         amount = Math.round(LOOT_SCRAP_AMOUNT * this.scrapMult());
-        p.scrap += amount;
+        this.scrap += amount;
         break;
       case 'medkit': {
         const before = p.hp;
@@ -1380,8 +1547,7 @@ export class GameSim {
     for (const t of Array.from(this.turrets.values())) {
       t.firing = false;
       t.fireCd -= dt;
-      const def = TURRET_DEFS[t.type];
-      if (def.category === 'manual') {
+      if (!this.isTurretAuto()) {
         const op = t.operator ? this.players.get(t.operator) : undefined;
         if (op && !op.dead) {
           t.angle = op.angle;
@@ -1389,23 +1555,6 @@ export class GameSim {
           continue;
         }
         this.clearOperator(t);
-        if (!this.hasTech('man6')) continue;
-        // Automated Cradle: unmanned manual turrets track and fire at 60% rate.
-        t.retarget -= dt;
-        if (t.retarget <= 0) {
-          t.retarget = 0.25;
-          const target = this.nearestTurretTarget(t, 0.85);
-          t.targetId = target ? target.id : null;
-        }
-        const target = t.targetId !== null ? this.zombies.get(t.targetId) : undefined;
-        if (target && target.hp > 0) {
-          const desired = Math.atan2(target.y - t.y, target.x - t.x);
-          t.angle = angleLerp(t.angle, desired, Math.min(1, dt * 4));
-          if (angleDiff(t.angle, desired) < 0.2 && t.fireCd <= 0) {
-            this.turretShoot(t, target);
-            t.fireCd *= 1.6;
-          }
-        }
         continue;
       }
       t.retarget -= dt;
@@ -1425,17 +1574,21 @@ export class GameSim {
     }
   }
 
-  private nearestTurretTarget(t: Turret, rangeScale = 1): Zombie | null {
+  private nearestTurretTarget(t: Turret): Zombie | null {
     const def = TURRET_DEFS[t.type];
-    const range = turretRange(def, t.level) * this.turretRangeMult(def) * rangeScale;
+    const range = def.range;
     let best: Zombie | null = null;
     let bd = range * range;
     for (const z of this.zombies.values()) {
       const d = d2(t.x, t.y, z.x, z.y);
       if (d >= bd) continue;
       const dist = Math.sqrt(d);
-      const wall = raycastWalls(this.map, t.x, t.y, (z.x - t.x) / dist, (z.y - t.y) / dist, dist);
+      const dx = (z.x - t.x) / dist;
+      const dy = (z.y - t.y) / dist;
+      const wall = raycastWalls(this.map, t.x, t.y, dx, dy, dist);
       if (wall !== null && wall < dist - 2) continue;
+      const barricade = this.raycastBarricades(t.x, t.y, dx, dy, dist);
+      if (barricade !== null && barricade < dist - 2) continue;
       bd = d;
       best = z;
     }
@@ -1444,14 +1597,17 @@ export class GameSim {
 
   private turretShoot(t: Turret, autoTarget: Zombie | null): void {
     const def = TURRET_DEFS[t.type];
-    const level = t.level;
-    const damage = turretDamage(def, level) * this.turretDamageMult(def);
-    const range = turretRange(def, level) * this.turretRangeMult(def);
-    t.fireCd = 1 / (turretFireRate(def, level) * this.turretFireRateMult(def));
+    const damage = def.damage * this.turretDamageMult();
+    const range = def.range;
+    t.fireCd = 1 / def.fireRate;
     t.firing = true;
     const dx = Math.cos(t.angle);
     const dy = Math.sin(t.angle);
-    const wall = raycastWalls(this.map, t.x, t.y, dx, dy, range);
+    const mapWall = raycastWalls(this.map, t.x, t.y, dx, dy, range);
+    const barricade = this.raycastBarricades(t.x, t.y, dx, dy, range);
+    const wallDist = Math.min(mapWall ?? Infinity, barricade ?? Infinity);
+    const wall = wallDist <= range ? wallDist : null;
+    const manual = !this.isTurretAuto();
 
     if (def.projectile === 'bullet') {
       const zHit = autoTarget
@@ -1460,7 +1616,7 @@ export class GameSim {
       let end = wall ?? range;
       let target = zHit && zHit.dist < end ? zHit.zombie : null;
       let friendly: SimPlayer | null = null;
-      if (def.category === 'manual') {
+      if (manual) {
         const pHit = this.rayPlayer(t.x, t.y, dx, dy, end, t.owner);
         if (pHit && pHit.dist < end) {
           end = pHit.dist;
@@ -1504,7 +1660,7 @@ export class GameSim {
       for (const z of Array.from(this.zombies.values())) {
         if (d2(ix, iy, z.x, z.y) <= r2) this.damageZombie(z, damage, t.owner);
       }
-      if (def.category === 'manual') {
+      if (manual) {
         for (const p of this.players.values()) {
           if (p.dead || p.id === t.owner) continue;
           if (d2(ix, iy, p.x, p.y) <= r2) {
@@ -1669,7 +1825,6 @@ export class GameSim {
       maxHp: this.maxHpFor(p),
       dead: p.dead,
       respawnIn: p.dead ? Math.max(0, p.respawnAt - this.t) : 0,
-      scrap: p.scrap,
       kills: p.kills,
       operating: p.operatingTurret !== null ? String(p.operatingTurret) : null,
       invuln: this.t < p.invulnUntil,
@@ -1702,9 +1857,17 @@ export class GameSim {
       angle: t.angle,
       hp: t.hp,
       maxHp: t.maxHp,
-      level: t.level,
       operator: t.operator,
       firing: t.firing,
+    }));
+
+    const walls: WallSnap[] = Array.from(this.walls.values()).map((w) => ({
+      id: w.id,
+      x: w.x,
+      y: w.y,
+      angle: w.angle,
+      hp: w.hp,
+      maxHp: w.maxHp,
     }));
 
     const pickups: PickupSnap[] = this.pickups.map((p) => ({
@@ -1738,12 +1901,14 @@ export class GameSim {
           : this.zombies.size,
       interLeft: this.phase === 'prep' || this.phase === 'intermission' ? this.interLeft : 0,
       zombiesAlive: this.zombies.size,
-      strengthPercent: Math.round(strengthMultiplier(this.t) * 100),
-      strengthMult: strengthMultiplier(this.t),
+      strengthPercent: Math.round(this.strengthMult() * 100),
+      strengthMult: this.strengthMult(),
       victory: this.victory,
+      scrap: this.scrap,
       players,
       zombies,
       turrets,
+      walls,
       pickups,
       workshop,
       tech: { points: this.tech.points, unlocked: [...this.tech.unlocked] },
@@ -1787,8 +1952,12 @@ export class GameSim {
 
   // ---------------------------------------------------------------- helpers
 
+  private queueEvent(ev: GameEvent): void {
+    this.pendingEvents.push(ev);
+  }
+
   private deny(p: SimPlayer): void {
-    this.events.push({ k: 'deny', x: p.x, y: p.y });
+    this.queueEvent({ k: 'deny', x: p.x, y: p.y });
   }
 
   /** Serialisable dungeon for the one-time `dungeon_map` message. */

@@ -322,14 +322,27 @@ export class Room {
           this.sim.buildTurret(client.id, msg.type, Number(msg.x), Number(msg.y));
         }
         break;
-      case 'turret_upgrade':
-        if (this.started && this.sim) this.sim.upgradeTurret(client.id, Number(msg.turretId));
-        break;
       case 'turret_remove':
         if (this.started && this.sim) this.sim.removeTurret(client.id, Number(msg.turretId));
         break;
+      case 'wall_build':
+        if (this.started && this.sim) {
+          this.sim.buildWall(client.id, Number(msg.x), Number(msg.y));
+        }
+        break;
+      case 'shop_buy':
+        if (this.started && this.sim && msg.item === 'medkit') {
+          this.sim.buyMedkit(client.id);
+        }
+        break;
       case 'workshop_repair':
-        if (this.started && this.sim) this.sim.repairWorkshop(client.id, msg.kind);
+        if (
+          this.started &&
+          this.sim &&
+          (msg.kind === 'repair' || msg.kind === 'fixkit' || msg.kind === 'upgrade')
+        ) {
+          this.sim.repairWorkshop(client.id, msg.kind);
+        }
         break;
       case 'chat':
         this.pushChat(client, msg.text);

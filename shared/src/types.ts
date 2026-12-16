@@ -2,18 +2,10 @@ export type GameMode = 'wave' | 'endless';
 export type SimMode = 'solo' | 'coop';
 export type Phase = 'prep' | 'active' | 'intermission' | 'gameover';
 export type ZombieTier = 'normal' | 'fast' | 'baby' | 'mutated' | 'radioactive';
-export type TechBranch = 'manual' | 'automatic' | 'workshop' | 'player' | 'utility';
+export type TechBranch = 'turret' | 'platform' | 'workshop' | 'player' | 'utility' | 'shop';
 export type PickupType = 'tech' | 'scrap' | 'ammo' | 'medkit';
 export type ProjectileKind = 'bullet' | 'flame' | 'arc';
-export type TurretType =
-  | 'manual'
-  | 'manual_heavy'
-  | 'manual_fire'
-  | 'manual_arc'
-  | 'auto'
-  | 'auto_heavy'
-  | 'auto_fire'
-  | 'auto_arc';
+export type TurretType = 'light' | 'heavy' | 'flame' | 'arc';
 
 export type TileKind = 0 | 1 | 2 | 3 | 4; // dense forest, glade, trail, deep moss, workshop yard
 
@@ -41,7 +33,6 @@ export interface PlayerSnap {
   maxHp: number;
   dead: boolean;
   respawnIn: number;
-  scrap: number;
   kills: number;
   operating: string | null;
   invuln: boolean;
@@ -69,9 +60,17 @@ export interface TurretSnap {
   angle: number;
   hp: number;
   maxHp: number;
-  level: number;
   operator: string | null;
   firing: boolean;
+}
+
+export interface WallSnap {
+  id: number;
+  x: number;
+  y: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
 }
 
 export interface WorkshopSnap {
@@ -111,7 +110,6 @@ export interface TechNodeDef {
 export interface TurretDef {
   id: TurretType;
   name: string;
-  category: 'manual' | 'automatic';
   cost: number;
   damage: number;
   range: number;
@@ -132,6 +130,8 @@ export type GameEvent =
   | { k: 'kill'; x: number; y: number; tier: ZombieTier; p?: string; pts?: number }
   | { k: 'friendly'; x: number; y: number; p: string; target: string }
   | { k: 'build'; x: number; y: number; type: TurretType }
+  | { k: 'wall_build'; x: number; y: number; angle: number }
+  | { k: 'wall_down'; x: number; y: number }
   | { k: 'repair'; x: number; y: number }
   | { k: 'workshop_hit'; hp: number }
   | { k: 'pickup'; x: number; y: number; kind?: PickupType; amount?: number }
@@ -159,9 +159,11 @@ export interface Snapshot {
   strengthPercent: number;
   strengthMult: number;
   victory: boolean;
+  scrap: number;
   players: PlayerSnap[];
   zombies: ZombieSnap[];
   turrets: TurretSnap[];
+  walls: WallSnap[];
   pickups: PickupSnap[];
   workshop: WorkshopSnap;
   tech: TechState;
@@ -223,8 +225,9 @@ export type ClientMsg =
   | { t: 'act'; a: 'reload' | 'operate' | 'repair' }
   | { t: 'tech_unlock'; node: string }
   | { t: 'turret_build'; type: TurretType; x: number; y: number }
-  | { t: 'turret_upgrade'; turretId: number }
   | { t: 'turret_remove'; turretId: number }
+  | { t: 'wall_build'; x: number; y: number }
+  | { t: 'shop_buy'; item: 'medkit' }
   | { t: 'workshop_repair'; kind: 'repair' | 'fixkit' | 'upgrade' }
   | { t: 'chat'; text: string }
   | { t: 'game_mode_vote'; mode: GameMode; targetWaves?: number }

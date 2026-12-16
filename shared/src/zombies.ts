@@ -1,4 +1,15 @@
-import { DIFFICULTY_PER_EXTRA_PLAYER, DIFFICULTY_SOLO, STRENGTH_CAP, STRENGTH_PER_MIN } from './config';
+import {
+  DIFFICULTY_PER_EXTRA_PLAYER,
+  DIFFICULTY_SOLO,
+  ENDLESS_BASE_CLUSTER_RATE,
+  ENDLESS_SPAWN_RAMP_PER_MIN,
+  ENDLESS_STRENGTH_INTERVAL,
+  STRENGTH_CAP,
+  WAVE_BASE_ZOMBIES,
+  WAVE_STRENGTH_EVERY,
+  WAVE_ZOMBIE_GROWTH,
+  ZOMBIE_STRENGTH_STEP,
+} from './config';
 import type { ZombieTier } from './types';
 
 export interface TierDef {
@@ -22,9 +33,19 @@ export const TIERS: Record<ZombieTier, TierDef> = {
 
 export const TIER_ORDER: ZombieTier[] = ['normal', 'fast', 'baby', 'mutated', 'radioactive'];
 
-export function strengthMultiplier(timeSeconds: number): number {
-  const raw = 1 + STRENGTH_PER_MIN * (Math.max(0, timeSeconds) / 60);
-  return Math.min(STRENGTH_CAP, raw);
+/**
+ * Wave Survival strength: +25% HP and +25% damage every 3 waves.
+ * Waves 1-3 are 1.00x, waves 4-6 are 1.25x, waves 7-9 are 1.50x, etc.
+ */
+export function waveStrengthMultiplier(wave: number): number {
+  const level = Math.floor((Math.max(1, Math.floor(wave)) - 1) / WAVE_STRENGTH_EVERY);
+  return Math.min(STRENGTH_CAP, 1 + ZOMBIE_STRENGTH_STEP * level);
+}
+
+/** Endless strength: the same +25% step, every 3 minutes. */
+export function endlessStrengthMultiplier(timeSeconds: number): number {
+  const level = Math.floor(Math.max(0, timeSeconds) / ENDLESS_STRENGTH_INTERVAL);
+  return Math.min(STRENGTH_CAP, 1 + ZOMBIE_STRENGTH_STEP * level);
 }
 
 export function difficultyMultiplier(playerCount: number): number {
@@ -56,17 +77,35 @@ export function pickTier(progress: number, rng: () => number): ZombieTier {
   return 'normal';
 }
 
+/**
+ * Wave round size: 10 zombies per survivor on wave 1, adding another 25% of
+ * the round-one count every round: 10, 13, 15, 18...
+ */
 export function waveZombieCount(wave: number, playerCount: number): number {
-  const perPlayer = 8 + 4 * Math.max(1, wave);
-  return Math.max(10, Math.round(perPlayer * Math.max(1, playerCount)));
+  const players = Math.max(1, Math.floor(playerCount));
+  const w = Math.max(1, Math.floor(wave));
+  // +25% of the round-one count added every round: 10, 13, 15, 18...
+  const growth = WAVE_ZOMBIE_GROWTH - 1;
+  const count = WAVE_BASE_ZOMBIES * players * (1 + growth * (w - 1));
+  return Math.max(1, Math.round(count));
 }
 
 export function waveSpawnDuration(wave: number): number {
   return Math.min(48, 7 + wave * 1.15);
 }
 
-/** Clusters per second in Endless. Scales gently with zombie strength. */
+/**
+ * Endless cluster cadence ramps up linearly over time (+25% of base per minute)
+ * so more zombies spawn the longer the horde is held off.
+ */
 export function endlessClusterRate(timeSeconds: number, playerCount: number): number {
-  const mult = strengthMultiplier(timeSeconds);
-  return 0.11 * (0.75 + 0.25 * mult) * (0.8 + 0.2 * Math.max(1, playerCount));
+  const minutes = Math.max(0, timeSeconds) / 60;
+  const ramp = 1 + ENDLESS_SPAWN_RAMP_PER_MIN * minutes;
+  const players = 0.8 + 0.2 * Math.max(1, Math.floor(playerCount));
+  return ENDLESS_BASE_CLUSTER_RATE * ramp * players;
+}
+
+/** Endless cluster size also grows the longer the match runs. */
+export function endlessClusterSize(timeSeconds: number, rng: () => number = Math.random): number {
+  return 2 + Math.floor(rng() * 3) + Math.min(5, Math.floor(Math.max(0, timeSeconds) / 120));
 }

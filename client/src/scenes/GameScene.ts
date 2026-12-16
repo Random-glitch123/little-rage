@@ -1,18 +1,16 @@
 import Phaser from 'phaser';
 import {
   FLASHLIGHT_SPREAD,
-  MAX_TURRETS,
-  MAX_TURRETS_PER_PLAYER,
   TOUCH_VISIBILITY,
   TURRET_LAMP_RADIUS,
   TURRET_LAMP_SPREAD,
-  TURRET_ORDER,
-  TURRET_DEFS,
+  WALL_LENGTH,
   WORKSHOP_LAMP_RADIUS,
-  WORKSHOP_RADIUS,
   WORLD_H,
   WORLD_W,
-  circleClearOfWalls,
+  activePlatformCount,
+  turretPlatforms,
+  wallSegment,
 } from '../../../shared/src/index';
 import type { Dungeon } from '../../../shared/src/dungeon';
 import type { TurretType } from '../../../shared/src/index';
@@ -68,8 +66,8 @@ export class GameScene extends Phaser.Scene {
   private turrets = new Map<number, TurretView>();
   private pickups = new Map<number, Phaser.GameObjects.Image>();
   private turretBars!: Phaser.GameObjects.Graphics;
-  private buildGfx!: Phaser.GameObjects.Graphics;
-  private ghost: Phaser.GameObjects.Image | null = null;
+  private platformGfx!: Phaser.GameObjects.Graphics;
+  private wallGfx!: Phaser.GameObjects.Graphics;
 
   private keys: Record<string, Phaser.Input.Keyboard.Key> = {};
   private pointerFiring = false;
@@ -89,12 +87,8 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.roundPixels = true;
     this.fx = new Fx(this);
     this.turretBars = this.add.graphics().setDepth(14);
-    this.buildGfx = this.add.graphics().setDepth(5);
-    this.ghost = this.add
-      .image(0, 0, turretKey('manual'))
-      .setDepth(22)
-      .setAlpha(0.65)
-      .setVisible(false);
+    this.platformGfx = this.add.graphics().setDepth(2);
+    this.wallGfx = this.add.graphics().setDepth(8);
 
     const keyboard = this.input.keyboard;
     if (keyboard) {
@@ -128,16 +122,7 @@ export class GameScene extends Phaser.Scene {
     this.input.mouse?.disableContextMenu();
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       if (!this.matchActive) return;
-      if (pointer.rightButtonDown()) {
-        this.app.setBuildType(null);
-        return;
-      }
       if (!pointer.leftButtonDown()) return;
-      if (this.app.buildType) {
-        const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
-        this.app.placeBuild(wp.x, wp.y);
-        return;
-      }
       if (!this.app.isTyping() && !this.app.isOverlayOpen()) this.pointerFiring = true;
     });
     this.input.on('pointerup', () => {
@@ -214,20 +199,14 @@ export class GameScene extends Phaser.Scene {
     this.workshopSprite?.destroy();
     this.workshopSprite = null;
     this.turretBars?.clear();
-    this.buildGfx?.clear();
-    this.ghost?.setVisible(false);
+    this.platformGfx?.clear();
+    this.wallGfx?.clear();
     this.dungeon = null;
     if (this.dark) this.dark.style.display = 'none';
   }
 
   selectionChanged(): void {
-    if (!this.ghost) return;
-    const type = this.app.buildType;
-    if (!type) {
-      this.ghost.setVisible(false);
-      return;
-    }
-    this.ghost.setTexture(turretKey(type));
+    // Turret purchases and pad unlocks are reflected in the snapshot.
   }
 
   // ---------------------------------------------------------------- update
@@ -240,6 +219,8 @@ export class GameScene extends Phaser.Scene {
     this.lastSample = sample;
 
     this.syncWorkshop(sample);
+    this.syncPlatforms(sample);
+    this.syncWalls(sample);
     this.syncPlayers(sample, time);
     this.syncZombies(sample, time);
     this.syncTurrets(sample);
@@ -248,7 +229,6 @@ export class GameScene extends Phaser.Scene {
     const me = sample.players.find((p) => p.id === this.app.playerId) ?? null;
     this.updateCamera(me, dt);
     this.updateInput(sample, me, time);
-    this.updateBuild(sample, me);
     this.drawTurretBars(sample);
     this.fx.update(dt);
     this.drawDarkness(sample, time);
@@ -260,6 +240,90 @@ export class GameScene extends Phaser.Scene {
     if (!this.workshopSprite) return;
     this.workshopSprite.setPosition(sample.snap.workshop.x, sample.snap.workshop.y);
     if (sample.snap.workshop.hp <= 0) this.workshopSprite.setTint(0x442322);
+  }
+
+  /** Draw every turret platform around the workshop; active pads are lit. */
+  private syncPlatforms(sample: Sampled): void {
+    const g = this.platformGfx;
+    g.clear();
+    const ws = sample.snap.workshop;
+    const pads = turretPlatforms(ws.x, ws.y);
+    const active = activePlatformCount(this.app.tech.unlocked);
+    for (const pad of pads) {
+      const unlocked = pad.index < active;
+      const occupied = sample.turrets.some(
+        (t) => Math.hypot(t.x - pad.x, t.y - pad.y) < 50,
+      );
+      g.fillStyle(0x07090b, unlocked ? 0.55 : 0.35);
+      g.fillCircle(pad.x, pad.y, 31);
+      g.lineStyle(4, unlocked ? 0x6b4a22 : 0x2a2d31, unlocked ? 0.95 : 0.55);
+      g.strokeCircle(pad.x, pad.y, 29);
+      if (unlocked) {
+        g.lineStyle(2, occupied ? 0x8a5a1e : 0xffb347, occupied ? 0.5 : 0.85);
+        g.strokeCircle(pad.x, pad.y, 24);
+        for (let i = 0; i < 4; i++) {
+          const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          g.fillStyle(occupied ? 0x6b4a22 : 0xffb347, 0.85);
+          g.fillRect(
+            pad.x + Math.cos(a) * 29 - 2,
+            pad.y + Math.sin(a) * 29 - 2,
+            4,
+            4,
+          );
+        }
+      } else {
+        g.lineStyle(2, 0x3a3d42, 0.5);
+        g.strokeCircle(pad.x, pad.y, 21);
+        g.lineBetween(pad.x - 7, pad.y, pad.x + 7, pad.y);
+        g.lineBetween(pad.x, pad.y - 7, pad.x, pad.y + 7);
+      }
+    }
+  }
+
+  /** Barricades are 90px wooden wall segments drawn from the snapshot. */
+  private syncWalls(sample: Sampled): void {
+    const g = this.wallGfx;
+    g.clear();
+    for (const w of sample.snap.walls) {
+      const seg = wallSegment(w.x, w.y, w.angle, WALL_LENGTH);
+      g.lineStyle(20, 0x160d08, 0.9);
+      g.lineBetween(seg.x1, seg.y1, seg.x2, seg.y2);
+      g.lineStyle(16, 0x6b4423, 1);
+      g.lineBetween(seg.x1, seg.y1, seg.x2, seg.y2);
+      g.lineStyle(10, 0x8a5a2c, 1);
+      g.lineBetween(seg.x1, seg.y1, seg.x2, seg.y2);
+      g.lineStyle(3, 0xa9773f, 0.85);
+      g.lineBetween(seg.x1, seg.y1, seg.x2, seg.y2);
+      // plank seams + dark iron end caps
+      const nx = Math.cos(w.angle);
+      const ny = Math.sin(w.angle);
+      g.lineStyle(2, 0x3a2412, 0.8);
+      for (const off of [-22, 0, 22]) {
+        const cx = w.x + nx * off;
+        const cy = w.y + ny * off;
+        const px = -Math.sin(w.angle) * 8;
+        const py = Math.cos(w.angle) * 8;
+        g.lineBetween(cx - px, cy - py, cx + px, cy + py);
+      }
+      g.fillStyle(0x1f2328, 1);
+      for (const end of [
+        [seg.x1, seg.y1],
+        [seg.x2, seg.y2],
+      ]) {
+        g.fillCircle(end[0], end[1], 5);
+      }
+      if (w.hp < w.maxHp) {
+        const bw = 38;
+        const bx = w.x - bw / 2;
+        const by = w.y - 30;
+        g.fillStyle(0x080405, 0.9);
+        g.fillRect(bx - 1, by - 1, bw + 2, 5);
+        g.fillStyle(0x5a1715, 1);
+        g.fillRect(bx, by, bw, 3);
+        g.fillStyle(0xffb347, 1);
+        g.fillRect(bx, by, Math.max(0, (w.hp / w.maxHp) * bw), 3);
+      }
+    }
   }
 
   private syncPlayers(sample: Sampled, time: number): void {
@@ -342,6 +406,7 @@ export class GameScene extends Phaser.Scene {
 
   private syncTurrets(sample: Sampled): void {
     const seen = new Set<number>();
+    const auto = this.app.tech.unlocked.includes('t_auto');
     for (const t of sample.turrets) {
       seen.add(t.id);
       let view = this.turrets.get(t.id);
@@ -353,7 +418,10 @@ export class GameScene extends Phaser.Scene {
       }
       view.sprite.setPosition(t.x, t.y);
       view.sprite.setRotation(t.angle);
-      view.sprite.setScale(TURRET_SCALE * (1 + t.level * 0.06));
+      view.sprite.setScale(TURRET_SCALE);
+      // Automated turrets get a warm powered tint.
+      if (auto) view.sprite.setTint(0xffe6bd);
+      else view.sprite.clearTint();
       view.sprite.setDepth(9 + t.y * 0.0001);
       view.shadow.setPosition(t.x, t.y + 12).setScale(1.15, 0.75);
     }
@@ -439,7 +507,7 @@ export class GameScene extends Phaser.Scene {
     const pointer = this.input.activePointer;
     const world = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
     const angle = me ? Math.atan2(world.y - me.y, world.x - me.x) : 0;
-    const canFight = !typing && !overlay && !this.app.buildType && !this.app.buildBusy();
+    const canFight = !typing && !overlay;
     const fire =
       canFight && (this.pointerFiring || Boolean(this.keys.SPACE?.isDown)) && Boolean(me && !me.dead);
 
@@ -458,61 +526,14 @@ export class GameScene extends Phaser.Scene {
     const typing = this.app.isTyping();
 
     if (just(this.keys.ESC)) {
-      if (this.app.buildType) this.app.setBuildType(null);
-      else this.app.ui.escape();
+      this.app.ui.escape();
       return;
     }
     if (typing) return;
     if (just(this.keys.T)) this.app.ui.toggleTech();
-    if (just(this.keys.B)) this.app.ui.toggleBuild();
     if (just(this.keys.E) && !this.app.isOverlayOpen()) this.app.sendAction('operate');
     if (just(this.keys.R) && !this.app.isOverlayOpen()) this.app.sendAction('repair');
     if (just(this.keys.ENTER)) this.app.ui.focusChat();
-
-    const digitKeys = [
-      this.keys.ONE,
-      this.keys.TWO,
-      this.keys.THREE,
-      this.keys.FOUR,
-      this.keys.FIVE,
-      this.keys.SIX,
-      this.keys.SEVEN,
-      this.keys.EIGHT,
-    ];
-    for (let i = 0; i < digitKeys.length; i++) {
-      if (just(digitKeys[i])) {
-        const type = TURRET_ORDER[i];
-        this.app.ui.pickBuild(type);
-        return;
-      }
-    }
-  }
-
-  // ----------------------------------------------------------------- build
-
-  private updateBuild(sample: Sampled, me: Sampled['players'][number] | null): void {
-    this.buildGfx.clear();
-    const type = this.app.buildType;
-    if (!type || !me || !this.ghost) {
-      this.ghost?.setVisible(false);
-      return;
-    }
-    const pointer = this.input.activePointer;
-    const world = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
-    const check = this.app.checkBuild(type, world.x, world.y);
-    this.ghost.setVisible(true);
-    this.ghost.setPosition(world.x, world.y);
-    this.ghost.setRotation(Math.atan2(world.y - me.y, world.x - me.x));
-    this.ghost.setTint(check.ok ? 0x9dffb0 : 0xff5a4a);
-    this.ghost.setAlpha(0.72);
-    this.ghost.setDepth(22);
-
-    this.buildGfx.lineStyle(2, check.ok ? 0x7dffb0 : 0x8a2a25, 0.35);
-    this.buildGfx.strokeCircle(me.x, me.y, 700);
-    this.buildGfx.lineStyle(2, check.ok ? 0x7dffb0 : 0xff3b2f, 0.5);
-    this.buildGfx.lineBetween(me.x, me.y, world.x, world.y);
-    this.buildGfx.lineStyle(2, check.ok ? 0x7dffb0 : 0xff3b2f, 0.8);
-    this.buildGfx.strokeCircle(world.x, world.y, 26);
   }
 
   // -------------------------------------------------------------- darkness

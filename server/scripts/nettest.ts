@@ -139,6 +139,18 @@ async function main(): Promise<void> {
   try {
     await waitForServer();
 
+    // ---- cron wake endpoints are plain text only -------------------------
+    for (const route of ['/warm', '/wake']) {
+      const res = await fetch(`http://127.0.0.1:${PORT}${route}`);
+      const body = await res.text();
+      const type = res.headers.get('content-type') ?? '';
+      check(
+        `${route} responds with plain text ok`,
+        res.ok && type.startsWith('text/plain') && body === 'ok\n',
+        `${res.status} ${type} ${JSON.stringify(body)}`,
+      );
+    }
+
     // ---- create + join ---------------------------------------------------
     const a = await TestClient.connect();
     a.send({ t: 'create', name: 'ALPHA', mode: 'wave', targetWaves: 5 });
@@ -241,6 +253,16 @@ async function main(): Promise<void> {
     check('snapshot lists both players', snapA.s.players.length === 2);
     check('snapshot has a living workshop', snapA.s.workshop.hp > 0 && snapA.s.workshop.maxHp > 0);
     check('snapshot is personalised', snapA.s.you === a.playerId && snapB.s.you === b.playerId);
+    check(
+      'snapshot carries shared scrap, walls and strength scaling',
+      typeof snapA.s.scrap === 'number' &&
+        snapA.s.scrap === snapB.s.scrap &&
+        Array.isArray(snapA.s.walls) &&
+        snapA.s.walls.length === 0 &&
+        snapA.s.strengthPercent === 100 &&
+        snapA.s.strengthMult === 1,
+      `scrap=${snapA.s.scrap}`,
+    );
 
     // ---- movement --------------------------------------------------------
     const before = snapB.s.players.find((p) => p.id === b.playerId);
@@ -285,6 +307,35 @@ async function main(): Promise<void> {
     check(
       'kick removes the player from the match',
       snapAfterKick.s.players.length === 1 && snapAfterKick.s.players[0].id === a.playerId,
+    );
+
+    // ---- linear tech unlock + platform turret purchase over the wire -----
+    a.send({ t: 'tech_unlock', node: 't_light' });
+    const techEv = await a.waitFor<Extract<ServerMsg, { t: 'tech_unlocked' }>>(
+      (m) => m.t === 'tech_unlocked' && m.node === 't_light',
+      't_light unlocked',
+    );
+    check(
+      'linear turret tech unlocks over the wire',
+      techEv.tech.unlocked.includes('t_light') && techEv.tech.points === 2,
+      `points=${techEv.tech.points}`,
+    );
+    const ws = snapAfterKick.s.workshop;
+    const padAngle = -Math.PI / 2;
+    const padX = Math.round(ws.x + Math.cos(padAngle) * 175);
+    const padY = Math.round(ws.y + Math.sin(padAngle) * 175);
+    const scrapBeforeBuy = snapAfterKick.s.scrap;
+    a.send({ t: 'turret_build', type: 'light', x: padX, y: padY });
+    const snapAfterBuy = await a.waitFor<Extract<ServerMsg, { t: 'snap' }>>(
+      (m) => m.t === 'snap' && m.s.turrets.length === 1,
+      'turret built snapshot',
+    );
+    check(
+      'turret purchase spends shared scrap and appears on the active platform',
+      snapAfterBuy.s.scrap === scrapBeforeBuy - 300 &&
+        snapAfterBuy.s.turrets[0].type === 'light' &&
+        !('level' in snapAfterBuy.s.turrets[0]),
+      `scrap ${scrapBeforeBuy}→${snapAfterBuy.s.scrap}`,
     );
 
     a.close();

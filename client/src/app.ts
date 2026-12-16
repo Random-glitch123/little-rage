@@ -1,18 +1,25 @@
 import Phaser from 'phaser';
 import {
-  MAX_TURRETS,
-  MAX_TURRETS_PER_PLAYER,
   TURRET_DEFS,
+  MAX_WALLS,
+  WALL_COST,
+  WALL_LENGTH,
+  WALL_THICKNESS,
+  WORKSHOP_INTERACT_RANGE,
   WORKSHOP_RADIUS,
+  activeTurretPlatforms,
+  circleClearOfWalls,
+  dungeonFromWire,
+  segmentDistance,
+  wallAngleForPlayer,
+  wallSegment,
+  type Dungeon,
   type GameEvent,
   type GameMode,
   type ServerMsg,
   type Snapshot,
   type TechState,
   type TurretType,
-  circleClearOfWalls,
-  dungeonFromWire,
-  type Dungeon,
   TECH_MAP,
 } from '../../shared/src/index';
 import { type Sampled, SnapshotBuffer } from './view';
@@ -20,11 +27,6 @@ import { Sfx } from './audio';
 import { Net } from './net';
 import { UI, type UICallbacks } from './ui';
 import { GameScene } from './scenes/GameScene';
-
-interface BuildCheck {
-  ok: boolean;
-  reason?: string;
-}
 
 export class App {
   ui!: UI;
@@ -41,7 +43,6 @@ export class App {
   mode: GameMode = 'wave';
   targetWaves = 10;
   tech: TechState = { points: 0, unlocked: ['core'] };
-  buildType: TurretType | null = null;
   dungeon: Dungeon | null = null;
   private techSig = '';
   private gameOverShown = false;
@@ -62,11 +63,12 @@ export class App {
       chat: (text) => this.net.send({ t: 'chat', text }),
       setMode: (mode, waves) => this.net.send({ t: 'game_mode_vote', mode, targetWaves: waves }),
       unlockTech: (node) => this.net.send({ t: 'tech_unlock', node }),
-      selectBuild: (type) => this.setBuildType(type),
-      upgradeTurret: (id) => this.net.send({ t: 'turret_upgrade', turretId: id }),
       removeTurret: (id) => this.net.send({ t: 'turret_remove', turretId: id }),
       repairTurret: () => this.net.send({ t: 'act', a: 'repair' }),
       workshop: (kind) => this.net.send({ t: 'workshop_repair', kind }),
+      shopMedkit: () => this.net.send({ t: 'shop_buy', item: 'medkit' }),
+      shopWall: () => this.buyWall(),
+      shopTurret: (type) => this.buyTurret(type),
       leaderboard: (mode) => {
         this.lastRequestedLb = mode;
         this.net.send({ t: 'leaderboard_get', mode, limit: 50 });
@@ -157,7 +159,6 @@ export class App {
     this.playerId = '';
     this.tech = { points: 0, unlocked: ['core'] };
     this.techSig = '';
-    this.buildType = null;
     this.gameOverShown = false;
     this.buffer.clear();
     this.dungeon = null;
@@ -195,52 +196,87 @@ export class App {
     return this.ui.isOverlayOpen();
   }
 
-  buildBusy(): boolean {
-    return this.ui.buildOpen && Boolean(this.buildType);
+  private nearWorkshop(me: Snapshot['players'][number], snap: Snapshot): boolean {
+    return (
+      !me.dead &&
+      Math.hypot(me.x - snap.workshop.x, me.y - snap.workshop.y) <= WORKSHOP_INTERACT_RANGE
+    );
   }
 
-  setBuildType(type: TurretType | null): void {
-    this.buildType = type;
-    this.ui.syncBuildType(type);
-    this.scene.selectionChanged();
+  /** Buy a turret from the workshop tab and place it on the next free active pad. */
+  private buyTurret(type: TurretType): void {
+    const snap = this.buffer.latest;
+    const me = snap?.players.find((p) => p.id === this.playerId);
+    const def = TURRET_DEFS[type];
+    if (!snap || !me || !def) return;
+    if (!this.nearWorkshop(me, snap)) {
+      this.ui.toast('WALK INTO THE WORKSHOP TO BUY DEFENCES', 'error');
+      return;
+    }
+    if (!this.tech.unlocked.includes(def.unlock)) {
+      this.ui.toast('TURRET LOCKED — UNLOCK IT IN THE TECH TREE', 'error');
+      return;
+    }
+    if (snap.scrap < def.cost) {
+      this.ui.toast('NOT ENOUGH TEAM SCRAP', 'error');
+      return;
+    }
+    const pads = activeTurretPlatforms(snap.workshop.x, snap.workshop.y, this.tech.unlocked);
+    const free = pads.find(
+      (pad) => !snap.turrets.some((t) => Math.hypot(t.x - pad.x, t.y - pad.y) < 50),
+    );
+    if (!free) {
+      this.ui.toast('NO FREE TURRET PLATFORM — UNLOCK MORE IN THE TECH TREE', 'error');
+      return;
+    }
+    this.net.send({ t: 'turret_build', type, x: Math.round(free.x), y: Math.round(free.y) });
   }
 
-  checkBuild(type: TurretType, x: number, y: number): BuildCheck {
+  /** Buy a barricade and place it just outside the workshop ring. */
+  private buyWall(): void {
     const snap = this.buffer.latest;
     const me = snap?.players.find((p) => p.id === this.playerId);
     const dungeon = this.dungeon;
-    const def = TURRET_DEFS[type];
-    if (!snap || !me || !dungeon) return { ok: false, reason: 'NOT READY' };
-    if (me.dead) return { ok: false, reason: 'YOU ARE DOWN' };
-    if (!this.tech.unlocked.includes(def.unlock)) return { ok: false, reason: 'TURRET LOCKED' };
-    if (snap.turrets.length >= MAX_TURRETS) return { ok: false, reason: 'TURRET LIMIT REACHED' };
-    const own = snap.turrets.filter((t) => t.owner === this.playerId).length;
-    if (own >= MAX_TURRETS_PER_PLAYER) return { ok: false, reason: 'MAX 2 TURRETS PER SURVIVOR' };
-    if (me.scrap < def.cost) return { ok: false, reason: 'NOT ENOUGH SCRAP' };
-    if (Math.hypot(me.x - x, me.y - y) > 700) return { ok: false, reason: 'TOO FAR AWAY' };
-    if (!circleClearOfWalls(dungeon, x, y, 20)) return { ok: false, reason: 'BLOCKED BY ROCK' };
-    if (
-      Math.hypot(x - snap.workshop.x, y - snap.workshop.y) <
-      WORKSHOP_RADIUS + 34
-    ) {
-      return { ok: false, reason: 'TOO CLOSE TO WORKSHOP' };
-    }
-    for (const t of snap.turrets) {
-      if (Math.hypot(x - t.x, y - t.y) < 52) return { ok: false, reason: 'TOO CLOSE TO TURRET' };
-    }
-    return { ok: true };
-  }
-
-  placeBuild(x: number, y: number): void {
-    const type = this.buildType;
-    if (!type) return;
-    const check = this.checkBuild(type, x, y);
-    if (!check.ok) {
-      this.ui.toast(check.reason || 'CANNOT BUILD HERE', 'error');
-      this.sfx.deny();
+    if (!snap || !me || !dungeon) return;
+    if (!this.nearWorkshop(me, snap)) {
+      this.ui.toast('WALK INTO THE WORKSHOP TO BUY DEFENCES', 'error');
       return;
     }
-    this.net.send({ t: 'turret_build', type, x: Math.round(x), y: Math.round(y) });
+    if (!this.tech.unlocked.includes('shop_wall') || snap.walls.length >= MAX_WALLS) {
+      this.ui.toast('WALLS UNAVAILABLE', 'error');
+      return;
+    }
+    if (snap.scrap < WALL_COST) {
+      this.ui.toast('NOT ENOUGH TEAM SCRAP', 'error');
+      return;
+    }
+    const ws = snap.workshop;
+    const baseAngle = Math.atan2(me.y - ws.y, me.x - ws.x);
+    const angle = wallAngleForPlayer(me.angle);
+    const radius = WORKSHOP_RADIUS + 38;
+    const pads = activeTurretPlatforms(ws.x, ws.y, this.tech.unlocked);
+    for (let i = 0; i <= 24; i++) {
+      const offset = i === 0 ? 0 : (i % 2 === 1 ? 1 : -1) * Math.ceil(i / 2) * 0.24;
+      const a = baseAngle + offset;
+      const x = Math.round(ws.x + Math.cos(a) * radius);
+      const y = Math.round(ws.y + Math.sin(a) * radius);
+      if (Math.hypot(x - me.x, y - me.y) > 400) continue;
+      if (!circleClearOfWalls(dungeon, x, y, 18)) continue;
+      if (pads.some((pad) => Math.hypot(x - pad.x, y - pad.y) < 46)) continue;
+      const seg = wallSegment(x, y, angle, WALL_LENGTH);
+      let blocked = false;
+      for (const w of snap.walls) {
+        const other = wallSegment(w.x, w.y, w.angle, WALL_LENGTH);
+        if (segmentDistance(seg, other) < WALL_THICKNESS + 10) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+      this.net.send({ t: 'wall_build', x, y });
+      return;
+    }
+    this.ui.toast('NO ROOM TO PLACE A WALL AROUND THE WORKSHOP', 'error');
   }
 
   // ------------------------------------------------------------------- net
@@ -284,7 +320,6 @@ export class App {
         this.techSig = '';
         this.buffer.clear();
         this.dungeon = null;
-        this.buildType = null;
         this.ui.closeGameOver();
         this.ui.showGame();
         this.scene.endMatch();
@@ -313,9 +348,9 @@ export class App {
       }
       case 'zombie_strength': {
         this.ui.toast(
-          `ZOMBIES ARE NOW ${msg.percent}% STRONGER`,
+          `ZOMBIES ARE NOW ${msg.percent}% STRENGTH`,
           'strength',
-          `${msg.mult.toFixed(2)}× HP · DAMAGE · SPEED`,
+          `${msg.mult.toFixed(2)}× HP · ${msg.mult.toFixed(2)}× DAMAGE`,
         );
         this.sfx.strength();
         break;
@@ -410,7 +445,7 @@ export class App {
           this.scene.fx.turretShot(ev.x, ev.y, ev.x2, ev.y2, ev.color);
           if (now - this.lastShotSfx > 90) {
             this.lastShotSfx = now;
-            if (ev.type.includes('heavy')) this.sfx.heavy();
+            if (ev.type === 'heavy') this.sfx.heavy();
             else this.sfx.turret();
           }
           break;
@@ -433,6 +468,13 @@ export class App {
         case 'build':
           this.scene.fx.floatText(ev.x, ev.y - 20, 'TURRET ONLINE', 0x7dffb0);
           this.sfx.build();
+          break;
+        case 'wall_build':
+          this.scene.fx.floatText(ev.x, ev.y - 20, 'BARRICADE BUILT', 0xffb347);
+          this.sfx.build();
+          break;
+        case 'wall_down':
+          this.scene.fx.floatText(ev.x, ev.y - 20, 'BARRICADE DOWN', 0xff5a4a);
           break;
         case 'repair':
           this.scene.fx.floatText(ev.x, ev.y - 20, 'REPAIRED', 0x7dffb0);

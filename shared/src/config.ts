@@ -15,8 +15,6 @@ export const WORLD_CY = WORLD_H / 2;
 
 export const MAX_PLAYERS = 6;
 export const MAX_ZOMBIES_ALIVE = 600;
-export const MAX_TURRETS = 12;
-export const MAX_TURRETS_PER_PLAYER = 2;
 
 export const PLAYER_RADIUS = 15;
 export const BASE_SPEED = 255;
@@ -49,8 +47,17 @@ export const WORKSHOP_LAMP_RADIUS = 720;
 export const TURRET_LAMP_RADIUS = 640;
 export const TURRET_LAMP_SPREAD = Math.PI / 3;
 
-export const STRENGTH_PER_MIN = 0.06;
+/** Wave-mode horde: +25% zombies each round, +25% HP/damage every 3 waves. */
+export const WAVE_BASE_ZOMBIES = 10;
+export const WAVE_ZOMBIE_GROWTH = 1.25;
+export const WAVE_STRENGTH_EVERY = 3;
+export const ZOMBIE_STRENGTH_STEP = 0.25;
 export const STRENGTH_CAP = 10;
+
+/** Endless: strength ticks every 3 minutes, spawn rate ramps +25%/minute. */
+export const ENDLESS_STRENGTH_INTERVAL = 180;
+export const ENDLESS_SPAWN_RAMP_PER_MIN = 0.25;
+export const ENDLESS_BASE_CLUSTER_RATE = 0.12;
 
 /** Resolved open questions: solo 0.8x, +0.15x per additional survivor. */
 export const DIFFICULTY_SOLO = 0.8;
@@ -79,6 +86,21 @@ export const WORKSHOP_UPGRADE_COST = 1500;
 export const TURRET_REPAIR_COST = 150;
 export const TURRET_REPAIR_FRACTION = 0.4;
 export const TURRET_REMOVE_REFUND = 0.35;
+
+/** Workshop shop consumables and defences. */
+export const MEDKIT_COST = 200;
+export const MEDKIT_HEAL = 60;
+export const WALL_COST = 250;
+export const WALL_HP = 600;
+export const WALL_THICKNESS = 16;
+export const WALL_LENGTH = PLAYER_RADIUS * 2 * 3;
+export const MAX_WALLS = 40;
+
+/** Turret platforms: fixed pads around the workshop, expanded by tech. */
+export const BASE_TURRET_PLATFORMS = 2;
+export const PLATFORMS_PER_UNLOCK = 2;
+export const TURRET_PLATFORM_TOTAL = 8;
+export const TURRET_PLATFORM_RADIUS = 175;
 
 export const WAVE_MIN = 5;
 export const WAVE_MAX = 50;
