@@ -5,6 +5,7 @@ export interface TierPalette {
   skin: string;
   skinLight: string;
   skinDark: string;
+  outline: string;
   cloth: string;
   clothDark: string;
   wound: string;
@@ -16,64 +17,69 @@ export interface TierPalette {
 
 export const ZOMBIE_PALETTES: Record<ZombieTier, TierPalette> = {
   normal: {
-    skin: '#5f8a48',
-    skinLight: '#7fae5f',
-    skinDark: '#3c5c2c',
-    cloth: '#3f3a31',
-    clothDark: '#26231d',
-    wound: '#cf5a9a',
-    woundLight: '#f08cc0',
-    blood: '#a7192c',
-    eye: '#ffe36b',
-    glow: '#ff9b3a',
+    skin: '#6f9a4e',
+    skinLight: '#93c16b',
+    skinDark: '#456831',
+    outline: '#16200e',
+    cloth: '#4a3f33',
+    clothDark: '#2a231c',
+    wound: '#e0559a',
+    woundLight: '#ff9acb',
+    blood: '#b51f2f',
+    eye: '#ffe45c',
+    glow: '#ff9d2e',
   },
   fast: {
-    skin: '#a8703f',
-    skinLight: '#c9945e',
-    skinDark: '#6d4423',
-    cloth: '#4a2e20',
-    clothDark: '#2c1a11',
-    wound: '#e0669f',
-    woundLight: '#ff9dca',
-    blood: '#b51e2b',
-    eye: '#ffd34a',
-    glow: '#ff7a2a',
+    skin: '#b07c3f',
+    skinLight: '#d19f5e',
+    skinDark: '#6d4a22',
+    outline: '#1c120a',
+    cloth: '#4a2c22',
+    clothDark: '#2b1812',
+    wound: '#e46a9f',
+    woundLight: '#ffa6cf',
+    blood: '#c0202d',
+    eye: '#ffd84a',
+    glow: '#ff8a2e',
   },
   baby: {
-    skin: '#b8578b',
-    skinLight: '#d97bab',
-    skinDark: '#7c3559',
-    cloth: '#5a2940',
-    clothDark: '#351726',
-    wound: '#ff8fc4',
-    woundLight: '#ffc2df',
-    blood: '#c41f36',
+    skin: '#b65a8b',
+    skinLight: '#dc84b1',
+    skinDark: '#7a3559',
+    outline: '#240d1a',
+    cloth: '#4d2640',
+    clothDark: '#2d1526',
+    wound: '#ff9bcb',
+    woundLight: '#ffd0e8',
+    blood: '#c81f38',
     eye: '#ffe98a',
     glow: '#ff5aa8',
   },
   mutated: {
-    skin: '#8d3a34',
-    skinLight: '#b3584c',
-    skinDark: '#5b211d',
-    cloth: '#332725',
-    clothDark: '#1c1413',
-    wound: '#e75d9b',
-    woundLight: '#ff9ac5',
-    blood: '#e01f2e',
-    eye: '#ff4a2e',
+    skin: '#8e3a34',
+    skinLight: '#b95c50',
+    skinDark: '#591f1b',
+    outline: '#1a0807',
+    cloth: '#352624',
+    clothDark: '#1d1312',
+    wound: '#ef5fa0',
+    woundLight: '#ffa3cd',
+    blood: '#e0242f',
+    eye: '#ff5a36',
     glow: '#ff2a1a',
   },
   radioactive: {
     skin: '#8fbf45',
-    skinLight: '#b6e36a',
-    skinDark: '#5c7f2b',
-    cloth: '#3b4022',
-    clothDark: '#232712',
+    skinLight: '#b9e66c',
+    skinDark: '#55772a',
+    outline: '#101806',
+    cloth: '#3b4522',
+    clothDark: '#212712',
     wound: '#e36bb5',
-    woundLight: '#ff9ed2',
+    woundLight: '#ffa0d4',
     blood: '#c42432',
-    eye: '#eaff8a',
-    glow: '#b7ff3a',
+    eye: '#f2ff8a',
+    glow: '#c6ff3a',
   },
 };
 
@@ -142,146 +148,245 @@ function circle(ctx: Ctx, cx: number, cy: number, radius: number, c: string): vo
 
 // ---------------------------------------------------------------- zombies
 
+/** Outlined pixel box: dark silhouette then fill. */
+function outlinedBox(
+  ctx: Ctx,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  fill: string,
+  outline: string,
+): void {
+  r(ctx, x - 1, y - 1, w + 2, h + 2, outline);
+  r(ctx, x, y, w, h, fill);
+}
+
+/** Outlined top-down limb segment with optional top highlight. */
+function outlinedLimb(
+  ctx: Ctx,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  thick: number,
+  fill: string,
+  hi: string | null,
+  outline: string,
+): void {
+  thickLine(ctx, x0, y0, x1, y1, thick + 2, outline);
+  thickLine(ctx, x0, y0, x1, y1, thick, fill);
+  if (hi) thickLine(ctx, x0, y0 - 1, x1, y1 - 1, 1, hi);
+}
+
+/**
+ * Top-down zombie: hunched green body facing +x, torn vest across the back,
+ * trailing legs, outstretched clawed arms and a round head with glowing eyes.
+ */
 function drawZombie(ctx: Ctx, pal: TierPalette, frame: number): void {
-  const bob = [0, 1, 0, -1][frame % 4];
-  const legSwing = [-2, 0, 2, 0][frame % 4];
-  const armBob = [0, 1, 0, -1][frame % 4];
-  const hipY = 27 + bob;
-  const bodyY = 22 + bob;
+  const stride = [1, 0, -1, 0][frame % 4];
+  const reach = [1, 0, -1, 0][frame % 4];
+  const wag = [0, 1, 0, -1][frame % 4];
+  const lunge = [0, 1, 0, 1][frame % 4]; // subtle body sway along facing axis
 
-  // ---- legs
-  for (const side of [-1, 1]) {
-    const swing = side === -1 ? legSwing : -legSwing;
-    const hx = 15 + side * 3;
-    const hxx = hx + swing;
-    // outline then trousers then ragged hem
-    thickLine(ctx, hx + 1, hipY - 1, hxx + 1, 37, 4, pal.skinDark);
-    thickLine(ctx, hx, hipY, hxx, 36, 3, pal.cloth);
-    px(ctx, hxx, 36, pal.clothDark);
-    // bare foot with toes
-    r(ctx, hxx - 1, 37, 4, 2, pal.skin);
-    px(ctx, hxx + 3, 37, pal.skinDark);
-    px(ctx, hxx + 3, 38, pal.skinDark);
+  // ---- legs trailing behind the torso (drawn first)
+  const drawLeg = (sideY: number, phase: number, dark: boolean): void => {
+    const hipX = 12;
+    const hipY = sideY;
+    const footX = 5 + phase * 2;
+    const footY = sideY + (phase > 0 ? 1 : phase < 0 ? -1 : 0);
+    const kneeX = Math.round((hipX + footX) / 2);
+    const kneeY = Math.round((hipY + footY) / 2);
+    outlinedLimb(
+      ctx,
+      hipX,
+      hipY,
+      kneeX,
+      kneeY,
+      4,
+      dark ? pal.clothDark : pal.cloth,
+      null,
+      pal.outline,
+    );
+    outlinedLimb(
+      ctx,
+      kneeX,
+      kneeY,
+      footX + 2,
+      footY,
+      3,
+      dark ? pal.skinDark : pal.skin,
+      dark ? null : pal.skinLight,
+      pal.outline,
+    );
+    // bare foot with splayed toes
+    outlinedBox(ctx, footX, footY - 1, 4, 3, dark ? pal.skinDark : pal.skin, pal.outline);
+    px(ctx, footX - 1, footY - 1, dark ? pal.skinDark : pal.skin);
+    px(ctx, footX - 1, footY + 1, dark ? pal.skinDark : pal.skin);
+    px(ctx, footX + 2, footY + 1, pal.skinDark);
+  };
+  drawLeg(16, stride, true);
+  drawLeg(24, -stride, false);
+
+  // ---- torso silhouette (hips at the back/left, shoulders toward the front)
+  ellipse(ctx, 18, 20, 8.4, 9.2, pal.outline);
+  ellipse(ctx, 18, 20, 7.4, 8.2, pal.skin);
+  ellipse(ctx, 21.5, 20, 4.6, 7.6, pal.outline);
+  ellipse(ctx, 21.5, 20, 3.8, 6.7, pal.skin);
+  // shading along the flanks and highlight across the shoulders
+  r(ctx, 13, 13, 2, 3, pal.skinDark);
+  r(ctx, 12, 24, 3, 2, pal.skinDark);
+  r(ctx, 20, 12, 4, 1, pal.skinLight);
+  r(ctx, 20, 27, 4, 1, pal.skinDark);
+  r(ctx, 15, 20, 6, 1, pal.skinDark); // spine groove
+
+  // torn vest across the back
+  ellipse(ctx, 16, 20, 5.4, 6.2, pal.clothDark);
+  ellipse(ctx, 16.2, 20, 4.5, 5.2, pal.cloth);
+  r(ctx, 13, 16, 1, 7, pal.clothDark);
+  r(ctx, 15, 22, 4, 1, pal.clothDark);
+  // jagged front edge of the vest
+  px(ctx, 20, 15, pal.cloth);
+  px(ctx, 19, 16, pal.clothDark);
+  px(ctx, 21, 18, pal.cloth);
+  px(ctx, 20, 19, pal.clothDark);
+  px(ctx, 20, 21, pal.cloth);
+  px(ctx, 21, 23, pal.clothDark);
+  px(ctx, 20, 25, pal.cloth);
+  px(ctx, 19, 26, pal.clothDark);
+  // ragged tail of the vest at the back
+  r(ctx, 9, 17, 2, 2, pal.cloth);
+  r(ctx, 9, 22, 2, 3, pal.clothDark);
+  px(ctx, 8, 23, pal.cloth);
+  // torn holes exposing skin + a wound peeking through the vest
+  r(ctx, 12, 19, 1, 2, pal.skin);
+  px(ctx, 12, 18, pal.outline);
+  px(ctx, 12, 21, pal.outline);
+  r(ctx, 13, 23, 2, 1, pal.skinDark);
+  r(ctx, 17, 24, 2, 1, pal.wound);
+  px(ctx, 17, 24, pal.woundLight);
+  px(ctx, 11, 19, pal.cloth);
+
+  // exposed back and shoulder wounds
+  r(ctx, 20, 16, 2, 3, pal.wound);
+  px(ctx, 20, 16, pal.woundLight);
+  px(ctx, 21, 18, pal.blood);
+  r(ctx, 22, 22, 2, 3, pal.wound);
+  px(ctx, 23, 23, pal.woundLight);
+  px(ctx, 22, 25, pal.blood);
+  px(ctx, 24, 21, pal.blood);
+  px(ctx, 18, 19, pal.blood);
+  px(ctx, 17, 21, pal.blood);
+
+  // ---- head (top-down, at the front)
+  ellipse(ctx, 25, 20, 6.1, 6.1, pal.outline);
+  ellipse(ctx, 25, 20, 5.1, 5.1, pal.skin);
+  // crown highlight (upper-left) and shading (lower-right)
+  ellipse(ctx, 24, 18.6, 2.6, 2.2, pal.skinLight);
+  ellipse(ctx, 26.5, 22.5, 2.4, 2.2, pal.skinDark);
+  // patchy hair on the back of the skull
+  r(ctx, 20, 17, 2, 2, pal.clothDark);
+  r(ctx, 19, 19, 2, 3, pal.clothDark);
+  r(ctx, 20, 22, 2, 2, pal.clothDark);
+  px(ctx, 22, 16, pal.clothDark);
+  px(ctx, 21, 24, pal.clothDark);
+  // wound on the back of the head
+  r(ctx, 21, 19, 2, 2, pal.wound);
+  px(ctx, 21, 19, pal.woundLight);
+  px(ctx, 22, 21, pal.blood);
+  // face: two glowing eyes toward +x, brow ridges, dark sockets
+  r(ctx, 26, 16, 4, 2, pal.skinDark);
+  r(ctx, 26, 22, 4, 2, pal.skinDark);
+  r(ctx, 27, 17, 3, 2, '#1a110d');
+  r(ctx, 27, 22, 3, 2, '#1a110d');
+  r(ctx, 28, 17, 2, 1, pal.eye);
+  r(ctx, 28, 23, 2, 1, pal.eye);
+  px(ctx, 29, 17, '#fff4c2');
+  px(ctx, 29, 23, '#fff4c2');
+  px(ctx, 27, 18, pal.glow);
+  px(ctx, 27, 24, pal.glow);
+  // snout + blood smear from the mouth
+  px(ctx, 30, 19, pal.skinDark);
+  r(ctx, 30, 20, 1, 2, pal.skinDark);
+  px(ctx, 30, 21, pal.blood);
+  px(ctx, 31, 21, pal.blood);
+
+  // ---- arms reaching forward (top-down)
+  // upper (left) arm
+  {
+    const sy = 14;
+    const ey = 12 - wag;
+    const wy = 11 - wag - reach;
+    const hx = 32 + reach;
+    const hy = 10 - wag;
+    outlinedLimb(
+      ctx,
+      22 + lunge,
+      sy,
+      28 + reach,
+      ey,
+      4,
+      pal.skin,
+      pal.skinLight,
+      pal.outline,
+    );
+    outlinedLimb(ctx, 28 + reach, ey, hx, wy + 1, 4, pal.skin, pal.skinLight, pal.outline);
+    // wound on the elbow
+    r(ctx, 27, ey - 1, 2, 2, pal.wound);
+    px(ctx, 27, ey - 1, pal.woundLight);
+    px(ctx, 29, ey + 2, pal.blood);
+    // hand + splayed claws
+    outlinedBox(ctx, hx, hy - 1, 4, 4, pal.skin, pal.outline);
+    px(ctx, hx, hy - 1, pal.skinLight);
+    r(ctx, hx + 4, hy - 2, 2, 1, pal.skin);
+    r(ctx, hx + 5, hy, 1, 1, pal.skinLight);
+    r(ctx, hx + 4, hy + 2, 2, 1, pal.skinDark);
+    px(ctx, hx + 2, hy, pal.blood);
+  }
+  // lower (right) arm
+  {
+    const sy = 26;
+    const ey = 28 + wag;
+    const wy = 29 + wag - reach;
+    const hx = 32 + reach;
+    const hy = 26 + wag;
+    outlinedLimb(
+      ctx,
+      22 + lunge,
+      sy,
+      28 + reach,
+      ey,
+      4,
+      pal.skin,
+      pal.skinLight,
+      pal.outline,
+    );
+    outlinedLimb(ctx, 28 + reach, ey, hx, wy + 2, 4, pal.skin, pal.skinLight, pal.outline);
+    // wound on the forearm
+    r(ctx, 29 + reach, ey - 1, 2, 2, pal.wound);
+    px(ctx, 30 + reach, ey - 1, pal.woundLight);
+    px(ctx, 28 + reach, ey + 2, pal.blood);
+    // hand + splayed claws
+    outlinedBox(ctx, hx, hy - 1, 4, 4, pal.skin, pal.outline);
+    px(ctx, hx, hy - 1, pal.skinLight);
+    r(ctx, hx + 4, hy - 2, 2, 1, pal.skinDark);
+    r(ctx, hx + 5, hy, 1, 1, pal.skin);
+    r(ctx, hx + 4, hy + 2, 2, 1, pal.skin);
+    px(ctx, hx + 1, hy + 2, pal.blood);
   }
 
-  // ---- torso silhouette
-  ellipse(ctx, 15, bodyY, 9, 10, pal.skinDark);
-  ellipse(ctx, 14, 15 + bob, 7, 6, pal.skinDark); // hunch
-  ellipse(ctx, 15, bodyY, 8, 9, pal.skin);
-  ellipse(ctx, 14, 15 + bob, 6, 5, pal.skin);
-
-  // shading left side / highlight
-  ellipse(ctx, 10, bodyY + 2, 3, 6, pal.skinDark);
-  ellipse(ctx, 12, 14 + bob, 3, 2, pal.skinLight);
-  ellipse(ctx, 13, 19 + bob, 4, 4, pal.skinLight);
-
-  // torn vest
-  ellipse(ctx, 15, bodyY + 3, 6, 5, pal.clothDark);
-  ellipse(ctx, 15, bodyY + 2, 5, 4, pal.cloth);
-  // ragged hem pixels
-  for (let i = 0; i < 5; i++) {
-    px(ctx, 10 + i * 2, 28 + bob + (i % 2), pal.clothDark);
-    px(ctx, 11 + i * 2, 29 + bob, pal.clothDark);
-  }
-  // exposed stomach wound
-  ellipse(ctx, 16, 26 + bob, 3, 2, pal.wound);
-  px(ctx, 16, 26 + bob, pal.woundLight);
-  r(ctx, 15, 29 + bob, 1, 3, pal.blood);
-
-  // chest wounds
-  ellipse(ctx, 11, 19 + bob, 2, 3, pal.wound);
-  px(ctx, 11, 18 + bob, pal.woundLight);
-  r(ctx, 10, 22 + bob, 1, 2, pal.blood);
-  px(ctx, 17, 20 + bob, pal.blood);
-
-  // ---- arms outstretched
-  const armY = 18 + armBob;
-  // upper arm / forearm
-  thickLine(ctx, 20, armY, 29, armY - 2, 5, pal.skinDark);
-  thickLine(ctx, 29, armY - 2, 37, armY - 5, 4, pal.skinDark);
-  thickLine(ctx, 20, armY, 29, armY - 2, 3, pal.skin);
-  thickLine(ctx, 29, armY - 2, 37, armY - 5, 2, pal.skin);
-  // second arm
-  const arm2Y = 23 + armBob;
-  thickLine(ctx, 20, arm2Y, 29, arm2Y + 2, 5, pal.skinDark);
-  thickLine(ctx, 29, arm2Y + 2, 37, arm2Y + 4, 4, pal.skinDark);
-  thickLine(ctx, 20, arm2Y, 29, arm2Y + 2, 3, pal.skin);
-  thickLine(ctx, 29, arm2Y + 2, 37, arm2Y + 4, 2, pal.skin);
-
-  // clawed hands (fingers splayed)
-  for (const end of [
-    { x: 37, y: armY - 5 },
-    { x: 37, y: arm2Y + 4 },
-  ]) {
-    r(ctx, end.x, end.y - 1, 3, 4, pal.skin);
-    px(ctx, end.x + 3, end.y - 1, pal.skinDark);
-    px(ctx, end.x + 3, end.y + 1, pal.skinDark);
-    px(ctx, end.x + 3, end.y + 3, pal.skinDark);
-    px(ctx, end.x + 1, end.y - 2, pal.skinLight);
-  }
-
-  // arm wounds + blood
-  ellipse(ctx, 27, armY - 1, 2, 2, pal.wound);
-  px(ctx, 27, armY - 1, pal.woundLight);
-  px(ctx, 33, armY - 4, pal.blood);
-  px(ctx, 31, armY, pal.blood);
-  ellipse(ctx, 28, arm2Y + 2, 2, 1, pal.wound);
-  px(ctx, 34, arm2Y + 4, pal.blood);
-
-  // ---- head
-  const headY = 17 + bob;
-  circle(ctx, 24, headY, 7, pal.skinDark);
-  circle(ctx, 24, headY, 6, pal.skin);
-  // jaw / chin protruding east
-  ellipse(ctx, 28, headY + 3, 3, 2, pal.skinDark);
-  ellipse(ctx, 27, headY + 3, 3, 2, pal.skin);
-  // neck
-  r(ctx, 19, headY + 4, 4, 4, pal.skinDark);
-  r(ctx, 19, headY + 4, 3, 3, pal.skin);
-
-  // head shading / bald crown highlight
-  ellipse(ctx, 21, headY - 2, 3, 3, pal.skinLight);
-  px(ctx, 22, headY - 4, pal.skinLight);
-  // patchy hair
-  px(ctx, 19, headY - 4, pal.clothDark);
-  px(ctx, 20, headY - 5, pal.clothDark);
-  px(ctx, 21, headY - 5, '#20160f');
-  px(ctx, 18, headY - 2, pal.clothDark);
-  px(ctx, 24, headY - 5, pal.clothDark);
-
-  // eyes: sunken sockets + glowing iris
-  r(ctx, 24, headY - 2, 4, 3, '#1c1210');
-  r(ctx, 27, headY - 1, 2, 2, pal.eye);
-  px(ctx, 28, headY - 1, '#fff6c0');
-  px(ctx, 23, headY - 2, pal.glow);
-  px(ctx, 24, headY - 2, pal.eye);
-  px(ctx, 25, headY - 1, pal.glow);
-
-  // nose + snarling mouth with teeth
-  px(ctx, 29, headY + 1, pal.skinDark);
-  r(ctx, 26, headY + 3, 5, 2, '#24100e');
-  px(ctx, 27, headY + 3, '#e6d8b0');
-  px(ctx, 30, headY + 3, '#e6d8b0');
-  px(ctx, 29, headY + 4, '#cfc09a');
-  // blood from mouth
-  px(ctx, 28, headY + 5, pal.blood);
-  px(ctx, 27, headY + 6, pal.blood);
-
-  // head wound
-  ellipse(ctx, 22, headY + 2, 2, 1, pal.wound);
-  px(ctx, 22, headY + 2, pal.woundLight);
-
-  // scattered blood spots
+  // scattered blood spots on the ground-side flank
   const spots = [
-    [12, 24],
-    [18, 28],
-    [9, 21],
-    [20, 12],
-    [14, 31],
+    [11, 14],
+    [10, 26],
+    [15, 28],
+    [19, 11],
+    [31, 16],
   ];
   for (let i = 0; i < spots.length; i++) {
     const [x, y] = spots[i];
-    px(ctx, x + (frame % 2), y + bob, i % 2 === 0 ? pal.blood : pal.skinDark);
+    if ((i + frame) % 2 === 0) px(ctx, x, y, pal.blood);
+    else px(ctx, x, y, pal.skinDark);
   }
 }
 

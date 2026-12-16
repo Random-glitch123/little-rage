@@ -35,11 +35,11 @@ export function difficultyMultiplier(playerCount: number): number {
 /** Weighted tier table that unlocks scarier zombies as the match progresses. */
 export function tierWeights(progress: number): Record<ZombieTier, number> {
   const w: Record<ZombieTier, number> = {
-    normal: Math.max(0.22, 1 - 0.06 * progress),
-    fast: progress >= 3 ? Math.min(0.3, 0.06 * progress) : 0,
-    baby: progress >= 4 ? Math.min(0.22, 0.045 * progress) : 0,
-    mutated: progress >= 6 ? Math.min(0.17, 0.028 * progress) : 0,
-    radioactive: progress >= 9 ? Math.min(0.14, 0.02 * progress) : 0,
+    normal: Math.max(0.32, 1 - 0.03 * progress),
+    fast: progress >= 4 ? Math.min(0.22, 0.022 * progress) : 0,
+    baby: progress >= 6 ? Math.min(0.16, 0.016 * progress) : 0,
+    mutated: progress >= 9 ? Math.min(0.11, 0.009 * progress) : 0,
+    radioactive: progress >= 13 ? Math.min(0.09, 0.006 * progress) : 0,
   };
   const total = Object.values(w).reduce((a, b) => a + b, 0);
   for (const tier of TIER_ORDER) w[tier] /= total;
@@ -65,8 +65,8 @@ export function waveSpawnDuration(wave: number): number {
   return Math.min(48, 7 + wave * 1.15);
 }
 
-/** Clusters per second in Endless. Scales with zombie strength. */
+/** Clusters per second in Endless. Scales gently with zombie strength. */
 export function endlessClusterRate(timeSeconds: number, playerCount: number): number {
   const mult = strengthMultiplier(timeSeconds);
-  return 0.34 * (0.65 + 0.35 * mult) * (0.8 + 0.2 * Math.max(1, playerCount));
+  return 0.11 * (0.75 + 0.25 * mult) * (0.8 + 0.2 * Math.max(1, playerCount));
 }

@@ -221,6 +221,7 @@ export class GameSim {
   interLeft = 0;
   spawnAcc = 0;
   lastStrengthNotice = 100;
+  private lastWorkshopHitAt = -999;
 
   players = new Map<string, SimPlayer>();
   zombies = new Map<number, Zombie>();
@@ -343,7 +344,11 @@ export class GameSim {
   }
 
   maxHpFor(p: SimPlayer | null): number {
-    return PLAYER_MAX_HP + (this.hasTech('pl2') ? 25 : 0);
+    return (
+      PLAYER_MAX_HP +
+      (this.hasTech('pl2') ? 25 : 0) +
+      (this.hasTech('pl5') ? 30 : 0)
+    );
   }
 
   flashRadiusFor(_p: SimPlayer): number {
@@ -355,7 +360,34 @@ export class GameSim {
   }
 
   private damageMult(): number {
-    return this.hasTech('pl1') ? 1.15 : 1;
+    let mult = 1;
+    if (this.hasTech('pl1')) mult *= 1.15;
+    if (this.hasTech('pl3')) mult *= 1.25;
+    return mult;
+  }
+
+  private magSizeFor(_p: SimPlayer): number {
+    return WEAPON.magSize + (this.hasTech('pl4') ? 4 : 0);
+  }
+
+  private reloadTime(): number {
+    return WEAPON.reload * (this.hasTech('pl4') ? 0.75 : 1);
+  }
+
+  private fireInterval(): number {
+    return 1 / (WEAPON.rate * (this.hasTech('pl4') ? 1.3 : 1));
+  }
+
+  private pickupRadius(): number {
+    return LOOT_PICKUP_RADIUS * (this.hasTech('ut3') ? 1.4 : 1);
+  }
+
+  private scrapMult(): number {
+    return this.hasTech('ut3') ? 1.3 : 1;
+  }
+
+  private lootTtl(): number {
+    return LOOT_TTL * (this.hasTech('ut4') ? 1.6 : 1);
   }
 
   private techDropChance(): number {
@@ -368,6 +400,21 @@ export class GameSim {
 
   private repairDiscount(): number {
     return this.hasTech('ws2') ? 0.65 : 1;
+  }
+
+  private turretDamageMult(def: (typeof TURRET_DEFS)[TurretType]): number {
+    let mult = 1;
+    if (def.category === 'manual' && this.hasTech('man5')) mult *= 1.35;
+    if (def.category === 'automatic' && this.hasTech('auto6')) mult *= 1.35;
+    return mult;
+  }
+
+  private turretRangeMult(def: (typeof TURRET_DEFS)[TurretType]): number {
+    return def.category === 'automatic' && this.hasTech('auto5') ? 1.15 : 1;
+  }
+
+  private turretFireRateMult(def: (typeof TURRET_DEFS)[TurretType]): number {
+    return def.category === 'automatic' && this.hasTech('auto5') ? 1.25 : 1;
   }
 
   unlockTech(playerId: string, nodeId: string): boolean {
@@ -398,9 +445,12 @@ export class GameSim {
         );
       }
     }
-    if (nodeId === 'pl2') {
+    if (nodeId === 'pl2' || nodeId === 'pl5' || nodeId === 'pl4') {
       for (const other of this.players.values()) {
-        if (!other.dead) other.hp = Math.min(this.maxHpFor(other), other.hp + 25);
+        if (other.dead) continue;
+        if (nodeId === 'pl2') other.hp = Math.min(this.maxHpFor(other), other.hp + 25);
+        else if (nodeId === 'pl5') other.hp = Math.min(this.maxHpFor(other), other.hp + 30);
+        else other.mag = Math.min(this.magSizeFor(other), other.mag + 4);
       }
     }
     this.events.push({ k: 'tech_unlocked', node: nodeId });
@@ -619,6 +669,7 @@ export class GameSim {
     for (const p of this.players.values()) this.updatePlayer(p, dt);
     this.updateTurrets(dt);
     this.updateZombies(dt);
+    this.updateWorkshopRegen(dt);
     this.decayPickups(dt);
     this.updateLoot(dt);
 
@@ -658,7 +709,10 @@ export class GameSim {
     while (this.spawnAcc >= 1 && this.zombies.size < MAX_ZOMBIES_ALIVE) {
       this.spawnAcc -= 1;
       const zone = Math.floor(Math.random() * Math.max(1, this.map.spawns.length));
-      const cluster = 4 + Math.floor(Math.random() * 4) + Math.min(4, Math.floor(strengthMultiplier(this.t)));
+      const cluster =
+        2 +
+        Math.floor(Math.random() * 3) +
+        Math.min(2, Math.floor((strengthMultiplier(this.t) - 1) / 1.5));
       for (let i = 0; i < cluster && this.zombies.size < MAX_ZOMBIES_ALIVE; i++) {
         this.spawnOne(zone, 160);
       }
@@ -715,7 +769,7 @@ export class GameSim {
         p.dead = false;
         p.invulnUntil = this.t + 2.5;
         p.reloadT = 0;
-        p.mag = WEAPON.magSize;
+        p.mag = this.magSizeFor(p);
         this.events.push({ k: 'respawn', x: p.x, y: p.y, p: p.id });
       }
       return;
@@ -747,7 +801,7 @@ export class GameSim {
       p.reloadT -= dt;
       if (p.reloadT <= 0) {
         p.reloadT = 0;
-        p.mag = WEAPON.magSize;
+        p.mag = this.magSizeFor(p);
       }
     }
 
@@ -763,18 +817,20 @@ export class GameSim {
       else this.beginReload(p);
     }
 
-    if (this.t - p.lastDamageAt > PLAYER_REGEN_DELAY && p.hp < this.maxHpFor(p)) {
-      p.hp = Math.min(this.maxHpFor(p), p.hp + PLAYER_REGEN_RATE * dt);
+    const regenDelay = this.hasTech('pl5') ? 4 : PLAYER_REGEN_DELAY;
+    const regenRate = this.hasTech('pl5') ? 20 : PLAYER_REGEN_RATE;
+    if (this.t - p.lastDamageAt > regenDelay && p.hp < this.maxHpFor(p)) {
+      p.hp = Math.min(this.maxHpFor(p), p.hp + regenRate * dt);
     }
   }
 
   private beginReload(p: SimPlayer): void {
-    if (p.reloadT > 0 || p.mag >= WEAPON.magSize) return;
-    p.reloadT = WEAPON.reload;
+    if (p.reloadT > 0 || p.mag >= this.magSizeFor(p)) return;
+    p.reloadT = this.reloadTime();
   }
 
   private shoot(p: SimPlayer): void {
-    p.fireCd = 1 / WEAPON.rate;
+    p.fireCd = this.fireInterval();
     p.mag--;
     const dx = Math.cos(p.angle);
     const dy = Math.sin(p.angle);
@@ -874,7 +930,8 @@ export class GameSim {
     if (p.hp <= 0) {
       p.hp = 0;
       p.dead = true;
-      p.respawnAt = this.t + PLAYER_RESPAWN_TIME;
+      p.respawnAt =
+        this.t + Math.max(2, PLAYER_RESPAWN_TIME - (this.hasTech('pl5') ? 2 : 0));
       if (p.operatingTurret !== null) {
         const t = this.turrets.get(p.operatingTurret);
         if (t) this.clearOperator(t);
@@ -933,7 +990,7 @@ export class GameSim {
 
     const mult = strengthMultiplier(this.t);
     const diff = difficultyMultiplier(this.players.size);
-    const progress = this.gameMode === 'wave' ? this.wave : this.t / 45;
+    const progress = this.gameMode === 'wave' ? this.wave : this.t / 75;
     const tier = pickTier(progress, Math.random);
     const def = TIERS[tier];
 
@@ -1023,7 +1080,9 @@ export class GameSim {
         attacked = true;
         if (z.attackCd <= 0) {
           z.attackCd = 0.9;
-          this.workshop.hp -= z.damage * 0.85;
+          const wsMult = this.hasTech('ws5') ? 0.75 : 1;
+          this.workshop.hp -= z.damage * 0.85 * wsMult;
+          this.lastWorkshopHitAt = this.t;
           this.events.push({ k: 'workshop_hit', hp: this.workshop.hp });
         }
       }
@@ -1080,9 +1139,25 @@ export class GameSim {
     }
   }
 
+  private updateWorkshopRegen(dt: number): void {
+    if (!this.hasTech('ws4') || this.workshop.hp <= 0 || this.workshop.hp >= this.workshop.maxHp) {
+      return;
+    }
+    if (this.t - this.lastWorkshopHitAt < 5) return;
+    this.workshop.hp = Math.min(this.workshop.maxHp, this.workshop.hp + 12 * dt);
+  }
+
   private chooseZombieTarget(z: Zombie): void {
+    // The workshop is always the objective. Zombies only swipe at a survivor
+    // who steps into reach while they are still marching in; they never chase
+    // players away, and anything at the workshop walls keeps hitting it.
+    const wsDist = Math.hypot(z.x - this.workshop.x, z.y - this.workshop.y);
+    if (wsDist <= WORKSHOP_RADIUS + z.radius + 70) {
+      z.targetPlayer = null;
+      return;
+    }
     let best: SimPlayer | null = null;
-    let bd = 900 * 900;
+    let bd = 72 * 72;
     for (const p of this.players.values()) {
       if (p.dead) continue;
       const d = d2(z.x, z.y, p.x, p.y);
@@ -1183,9 +1258,10 @@ export class GameSim {
     if (!this.zombies.delete(z.id)) return;
     const def = TIERS[z.tier];
     const owner = ownerId ? this.players.get(ownerId) : undefined;
+    const scrap = Math.round(def.scrap * this.scrapMult());
     if (owner) {
       owner.kills++;
-      owner.scrap += def.scrap;
+      owner.scrap += scrap;
     }
     this.waveKilled++;
     this.events.push({
@@ -1194,7 +1270,7 @@ export class GameSim {
       y: z.y,
       tier: z.tier,
       p: ownerId,
-      pts: def.scrap,
+      pts: scrap,
     });
     if (Math.random() < this.techDropChance()) {
       this.pickups.push({
@@ -1209,14 +1285,15 @@ export class GameSim {
   }
 
   private decayPickups(dt: number): void {
+    const radius = this.pickupRadius();
     for (const pu of this.pickups) {
       pu.ttl -= dt;
       for (const p of this.players.values()) {
         if (p.dead) continue;
-        if (d2(p.x, p.y, pu.x, pu.y) >= LOOT_PICKUP_RADIUS ** 2) continue;
+        if (d2(p.x, p.y, pu.x, pu.y) >= radius ** 2) continue;
         // Do not waste a consumable the player cannot benefit from yet.
         if (pu.type === 'medkit' && p.hp >= this.maxHpFor(p)) continue;
-        if (pu.type === 'ammo' && p.mag >= WEAPON.magSize && p.reloadT <= 0) continue;
+        if (pu.type === 'ammo' && p.mag >= this.magSizeFor(p) && p.reloadT <= 0) continue;
         this.collectPickup(p, pu);
         pu.ttl = -1;
         break;
@@ -1233,8 +1310,8 @@ export class GameSim {
         amount = 1;
         break;
       case 'scrap':
-        p.scrap += LOOT_SCRAP_AMOUNT;
-        amount = LOOT_SCRAP_AMOUNT;
+        amount = Math.round(LOOT_SCRAP_AMOUNT * this.scrapMult());
+        p.scrap += amount;
         break;
       case 'medkit': {
         const before = p.hp;
@@ -1243,9 +1320,9 @@ export class GameSim {
         break;
       }
       case 'ammo':
-        p.mag = WEAPON.magSize;
+        p.mag = this.magSizeFor(p);
         p.reloadT = 0;
-        amount = WEAPON.magSize;
+        amount = p.mag;
         break;
     }
     this.events.push({ k: 'pickup', x: pu.x, y: pu.y, kind: pu.type, amount });
@@ -1254,15 +1331,19 @@ export class GameSim {
   private updateLoot(dt: number): void {
     this.lootTimer -= dt;
     if (this.lootTimer > 0) return;
-    this.lootTimer = LOOT_SPAWN_INTERVAL;
+    this.lootTimer = LOOT_SPAWN_INTERVAL * (this.hasTech('ut4') ? 2 / 3 : 1);
     if (this.pickups.length < LOOT_MAX) this.spawnLoot();
   }
 
   private rollLootType(): PickupType {
+    const tech = 0.18 * (this.hasTech('ut4') ? 2 : 1);
     const r = Math.random();
-    if (r < 0.18) return 'tech';
-    if (r < 0.6) return 'scrap';
-    if (r < 0.8) return 'medkit';
+    if (r < tech) return 'tech';
+    // Scale the remaining cache kinds into the rest of the roll so doubling
+    // the tech-cache rate does not starve ammo caches.
+    const t = (r - tech) / (1 - tech);
+    if (t < 42 / 82) return 'scrap';
+    if (t < 62 / 82) return 'medkit';
     return 'ammo';
   }
 
@@ -1287,7 +1368,7 @@ export class GameSim {
         x: point.x,
         y: point.y,
         type: this.rollLootType(),
-        ttl: LOOT_TTL,
+        ttl: this.lootTtl(),
       });
       return;
     }
@@ -1302,35 +1383,51 @@ export class GameSim {
       const def = TURRET_DEFS[t.type];
       if (def.category === 'manual') {
         const op = t.operator ? this.players.get(t.operator) : undefined;
-        if (!op || op.dead) {
-          this.clearOperator(t);
+        if (op && !op.dead) {
+          t.angle = op.angle;
+          if (op.input.fire && t.fireCd <= 0) this.turretShoot(t, null);
           continue;
         }
-        t.angle = op.angle;
-        if (op.input.fire && t.fireCd <= 0) this.turretShoot(t, null);
-      } else {
+        this.clearOperator(t);
+        if (!this.hasTech('man6')) continue;
+        // Automated Cradle: unmanned manual turrets track and fire at 60% rate.
         t.retarget -= dt;
         if (t.retarget <= 0) {
-          t.retarget = 0.12;
-          const target = this.nearestTurretTarget(t);
+          t.retarget = 0.25;
+          const target = this.nearestTurretTarget(t, 0.85);
           t.targetId = target ? target.id : null;
         }
         const target = t.targetId !== null ? this.zombies.get(t.targetId) : undefined;
         if (target && target.hp > 0) {
           const desired = Math.atan2(target.y - t.y, target.x - t.x);
-          t.angle = angleLerp(t.angle, desired, Math.min(1, dt * 6));
-          if (angleDiff(t.angle, desired) < 0.16 && t.fireCd <= 0) {
+          t.angle = angleLerp(t.angle, desired, Math.min(1, dt * 4));
+          if (angleDiff(t.angle, desired) < 0.2 && t.fireCd <= 0) {
             this.turretShoot(t, target);
+            t.fireCd *= 1.6;
           }
+        }
+        continue;
+      }
+      t.retarget -= dt;
+      if (t.retarget <= 0) {
+        t.retarget = 0.12;
+        const target = this.nearestTurretTarget(t);
+        t.targetId = target ? target.id : null;
+      }
+      const target = t.targetId !== null ? this.zombies.get(t.targetId) : undefined;
+      if (target && target.hp > 0) {
+        const desired = Math.atan2(target.y - t.y, target.x - t.x);
+        t.angle = angleLerp(t.angle, desired, Math.min(1, dt * 6));
+        if (angleDiff(t.angle, desired) < 0.16 && t.fireCd <= 0) {
+          this.turretShoot(t, target);
         }
       }
     }
   }
 
-  private nearestTurretTarget(t: Turret): Zombie | null {
-    const range = turretRange(TURRET_DEFS[t.type], t.level);
-    const dx = Math.cos(t.angle);
-    const dy = Math.sin(t.angle);
+  private nearestTurretTarget(t: Turret, rangeScale = 1): Zombie | null {
+    const def = TURRET_DEFS[t.type];
+    const range = turretRange(def, t.level) * this.turretRangeMult(def) * rangeScale;
     let best: Zombie | null = null;
     let bd = range * range;
     for (const z of this.zombies.values()) {
@@ -1342,17 +1439,15 @@ export class GameSim {
       bd = d;
       best = z;
     }
-    void dx;
-    void dy;
     return best;
   }
 
   private turretShoot(t: Turret, autoTarget: Zombie | null): void {
     const def = TURRET_DEFS[t.type];
     const level = t.level;
-    const damage = turretDamage(def, level);
-    const range = turretRange(def, level);
-    t.fireCd = 1 / turretFireRate(def, level);
+    const damage = turretDamage(def, level) * this.turretDamageMult(def);
+    const range = turretRange(def, level) * this.turretRangeMult(def);
+    t.fireCd = 1 / (turretFireRate(def, level) * this.turretFireRateMult(def));
     t.firing = true;
     const dx = Math.cos(t.angle);
     const dy = Math.sin(t.angle);
@@ -1582,8 +1677,8 @@ export class GameSim {
       weapon: {
         name: WEAPON.name,
         mag: p.mag,
-        magSize: WEAPON.magSize,
-        reloading: p.reloadT > 0 ? clamp(p.reloadT / WEAPON.reload, 0, 1) : 0,
+        magSize: this.magSizeFor(p),
+        reloading: p.reloadT > 0 ? clamp(p.reloadT / this.reloadTime(), 0, 1) : 0,
       },
     }));
 

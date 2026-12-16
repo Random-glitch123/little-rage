@@ -49,7 +49,7 @@ export const WORKSHOP_LAMP_RADIUS = 720;
 export const TURRET_LAMP_RADIUS = 640;
 export const TURRET_LAMP_SPREAD = Math.PI / 3;
 
-export const STRENGTH_PER_MIN = 0.15;
+export const STRENGTH_PER_MIN = 0.06;
 export const STRENGTH_CAP = 10;
 
 /** Resolved open questions: solo 0.8x, +0.15x per additional survivor. */
@@ -58,8 +58,8 @@ export const DIFFICULTY_PER_EXTRA_PLAYER = 0.15;
 
 export const START_SCRAP = 500;
 export const START_TECH_POINTS = 2;
-export const TECH_DROP_CHANCE = 0.05;
-export const TECH_DROP_CHANCE_SCAVENGER = 0.1;
+export const TECH_DROP_CHANCE = 0.1;
+export const TECH_DROP_CHANCE_SCAVENGER = 0.2;
 
 /** World loot caches give players a reason to leave the workshop. */
 export const LOOT_MAX = 16;
